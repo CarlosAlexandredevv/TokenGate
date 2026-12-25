@@ -369,6 +369,29 @@ func TestChatCompletionsFallbackHeaders(t *testing.T) {
 			t.Errorf("log missing skipped_open_count:2: %s", logs)
 		}
 	})
+
+	t.Run("FB-07 upstream context.Canceled while client active returns 502 not empty 200", func(t *testing.T) {
+		mux := NewMux(errProvider{name: "p1", err: context.Canceled})
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502; body=%s", rec.Code, rec.Body.String())
+		}
+		assertErrorEnvelope(t, rec, "server_error", "upstream_error")
+	})
+}
+
+type errProvider struct {
+	name string
+	err  error
+}
+
+func (e errProvider) Name() string { return e.name }
+func (e errProvider) ChatCompletion(context.Context, provider.ChatRequest) (provider.ChatResponse, error) {
+	return provider.ChatResponse{}, e.err
 }
 
 type stubBreaker struct {

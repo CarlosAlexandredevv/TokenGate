@@ -338,4 +338,59 @@ func TestFallbackGuardsAndObservability(t *testing.T) {
 			t.Fatalf("attemptErr = %+v, want provider=\"\" fallback_count=2 skipped_open=2", attemptErr)
 		}
 	})
+
+	t.Run("FB-05 post-Allow cancel after prior failure returns context.Canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		br := &fakeBreaker{
+			allowFn: func(_ context.Context, p string) (breaker.Permit, error) {
+				if p == "p2" {
+					cancel()
+					return breaker.Permit{Allowed: true, State: breaker.StateHalfOpen, Token: "tok-2", IsProbe: true}, nil
+				}
+				return breaker.Permit{Allowed: true, State: breaker.StateClosed}, nil
+			},
+		}
+		p1 := provider.NewMock(provider.MockConfig{Name: "p1", ErrorStatus: http.StatusInternalServerError})
+		p2 := &stubProvider{name: "p2", fn: func(context.Context, provider.ChatRequest) (provider.ChatResponse, error) {
+			t.Fatal("p2 must not be called when ctx canceled during Allow")
+			return provider.ChatResponse{}, nil
+		}}
+
+		exec, err := New(Config{AttemptTimeout: time.Second}, []provider.Provider{p1, p2}, br)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		_, err = exec.Execute(ctx, req)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if len(br.releaseCalls) != 1 || br.releaseCalls[0] != "p2" || br.releasedTokens[0] != "tok-2" {
+			t.Fatalf("releaseCalls = %v tokens = %v, want [p2] [tok-2] (CB-04)", br.releaseCalls, br.releasedTokens)
+		}
+	})
+
+	t.Run("FB-07 upstream context.Canceled while parent active is treated as retryable", func(t *testing.T) {
+		br := &fakeBreaker{}
+		p1 := &stubProvider{name: "p1", fn: func(context.Context, provider.ChatRequest) (provider.ChatResponse, error) {
+			return provider.ChatResponse{}, context.Canceled
+		}}
+		p2 := provider.NewMock(provider.MockConfig{Name: "p2", ResponseText: "recovered"})
+
+		exec, err := New(Config{AttemptTimeout: time.Second}, []provider.Provider{p1, p2}, br)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		res, err := exec.Execute(context.Background(), req)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if res.Provider != "p2" || res.FallbackCount != 1 {
+			t.Fatalf("unexpected metadata: %+v", res)
+		}
+		if len(br.failureCalls) != 1 || br.failureCalls[0] != "p1" {
+			t.Fatalf("failureCalls = %v, want [p1]", br.failureCalls)
+		}
+	})
 }

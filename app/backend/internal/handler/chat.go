@@ -77,7 +77,7 @@ func handleChatCompletions(exec *fallback.Executor) http.HandlerFunc {
 				logChatRequest(reqID, providerName, req.Model, http.StatusServiceUnavailable, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "server_error", "all_providers_unavailable")
 				return
 			}
-			if errors.Is(err, context.Canceled) {
+			if errors.Is(err, context.Canceled) && errors.Is(r.Context().Err(), context.Canceled) {
 				logChatRequest(reqID, providerName, req.Model, 0, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "client_closed", "request_canceled")
 				return
 			}

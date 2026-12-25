@@ -55,6 +55,9 @@ func (c Config) Validate() error {
 	if c.ProbeLease <= 0 {
 		return errors.New("circuit breaker probe lease must be positive")
 	}
+	if c.KeyTTL > 0 && (c.KeyTTL < c.Cooldown || c.KeyTTL < c.ProbeLease) {
+		return errors.New("circuit breaker key TTL must be at least cooldown and probe lease")
+	}
 	return nil
 }
 
@@ -62,7 +65,7 @@ func (c Config) effectiveKeyTTL() time.Duration {
 	if c.KeyTTL > 0 {
 		return c.KeyTTL
 	}
-	return max(c.Cooldown*2, minKeyTTL)
+	return max(c.Cooldown*2, c.ProbeLease*2, minKeyTTL)
 }
 
 // Permit describes the admission decision returned by Allow.

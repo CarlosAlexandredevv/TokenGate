@@ -85,32 +85,7 @@ func (e *Executor) Execute(ctx context.Context, req provider.ChatRequest) (Resul
 
 	for _, p := range e.providers {
 		if err := ctx.Err(); err != nil {
-			if errors.Is(err, context.Canceled) {
-				prov, fb := lastProvider, lastFallbackCount
-				if !attempted {
-					prov, fb = "", skippedOpen
-				}
-				return Result{}, &AttemptError{
-					Err:              context.Canceled,
-					Provider:         prov,
-					FallbackCount:    fb,
-					SkippedOpenCount: skippedOpen,
-				}
-			}
-			if attempted {
-				return Result{}, &AttemptError{
-					Err:              lastErrOr(lastErr, err),
-					Provider:         lastProvider,
-					FallbackCount:    lastFallbackCount,
-					SkippedOpenCount: skippedOpen,
-				}
-			}
-			return Result{}, &AttemptError{
-				Err:              err,
-				Provider:         "",
-				FallbackCount:    skippedOpen,
-				SkippedOpenCount: skippedOpen,
-			}
+			return Result{}, parentAbortError(err, attempted, lastProvider, lastFallbackCount, skippedOpen, lastErr)
 		}
 
 		name := p.Name()
@@ -120,16 +95,12 @@ func (e *Executor) Execute(ctx context.Context, req provider.ChatRequest) (Resul
 			permit, _ = e.breaker.Allow(allowCtx, name)
 			allowCancel()
 			if err := ctx.Err(); err != nil {
-				prov, fb := lastProvider, lastFallbackCount
-				if !attempted {
-					prov, fb = "", skippedOpen
+				if permit.IsProbe && !permit.FailOpen {
+					outCtx, outCancel := outcomeContext(ctx)
+					_ = e.breaker.ReleaseProbe(outCtx, name, permit.Token)
+					outCancel()
 				}
-				return Result{}, &AttemptError{
-					Err:              lastErrOr(lastErr, err),
-					Provider:         prov,
-					FallbackCount:    fb,
-					SkippedOpenCount: skippedOpen,
-				}
+				return Result{}, parentAbortError(err, attempted, lastProvider, lastFallbackCount, skippedOpen, lastErr)
 			}
 			if !permit.Allowed {
 				skippedOpen++
@@ -162,7 +133,7 @@ func (e *Executor) Execute(ctx context.Context, req provider.ChatRequest) (Resul
 			}, nil
 		}
 
-		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(callErr, context.Canceled) {
+		if errors.Is(ctx.Err(), context.Canceled) {
 			if permit.IsProbe && e.breaker != nil && !permit.FailOpen {
 				outCtx, outCancel := outcomeContext(ctx)
 				_ = e.breaker.ReleaseProbe(outCtx, name, permit.Token)
@@ -242,9 +213,26 @@ func outcomeContext(parent context.Context) (context.Context, context.CancelFunc
 	return context.WithTimeout(context.WithoutCancel(parent), outcomeTimeout)
 }
 
-func lastErrOr(lastErr, fallbackErr error) error {
-	if lastErr != nil {
-		return lastErr
+func parentAbortError(ctxErr error, attempted bool, lastProvider string, lastFallbackCount, skippedOpen int, lastErr error) *AttemptError {
+	prov, fb := lastProvider, lastFallbackCount
+	if !attempted {
+		prov, fb = "", skippedOpen
 	}
-	return fallbackErr
+	if errors.Is(ctxErr, context.Canceled) {
+		return &AttemptError{
+			Err:              context.Canceled,
+			Provider:         prov,
+			FallbackCount:    fb,
+			SkippedOpenCount: skippedOpen,
+		}
+	}
+	if attempted && lastErr != nil {
+		ctxErr = lastErr
+	}
+	return &AttemptError{
+		Err:              ctxErr,
+		Provider:         prov,
+		FallbackCount:    fb,
+		SkippedOpenCount: skippedOpen,
+	}
 }

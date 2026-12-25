@@ -249,6 +249,44 @@ func TestRedisBreakerStateTransitions(t *testing.T) {
 		}
 	})
 
+	t.Run("CB-05 key TTL covers long probe lease longer than 2x cooldown", func(t *testing.T) {
+		now := time.Unix(1700000000, 0)
+		br, mr, rdb := newTestBreaker(t, Config{
+			FailureThreshold:  1,
+			Cooldown:          30 * time.Second,
+			HalfOpenMaxProbes: 1,
+			ProbeLease:        80 * time.Second,
+			Clock:             func() time.Time { return now },
+		})
+
+		_ = br.RecordFailure(ctx, "long-lease", "")
+		now = now.Add(31 * time.Second)
+		probe, err := br.Allow(ctx, "long-lease")
+		if err != nil || !probe.Allowed || !probe.IsProbe {
+			t.Fatalf("Allow probe: %+v err=%v", probe, err)
+		}
+
+		// Advancing past 2x cooldown (61s) must NOT delete cb:long-lease while the 80s probe lease is active.
+		mr.FastForward(61 * time.Second)
+		now = now.Add(61 * time.Second)
+		if got := rdb.HGet(ctx, "cb:long-lease", "state").Val(); got != string(StateHalfOpen) {
+			t.Fatalf("state after 61s = %q, want half-open", got)
+		}
+		if permit, _ := br.Allow(ctx, "long-lease"); permit.Allowed {
+			t.Fatalf("expected concurrent caller denied while 80s probe lease active, got %+v", permit)
+		}
+
+		if _, err := NewRedisBreaker(rdb, Config{
+			FailureThreshold:  1,
+			Cooldown:          30 * time.Second,
+			HalfOpenMaxProbes: 1,
+			ProbeLease:        80 * time.Second,
+			KeyTTL:            60 * time.Second,
+		}); err == nil {
+			t.Fatal("expected validation error when KeyTTL < ProbeLease, got nil")
+		}
+	})
+
 	t.Run("CB-09 fails open and logs error when Redis is unreachable", func(t *testing.T) {
 		var logBuf bytes.Buffer
 		prev := slog.Default()
