@@ -11,7 +11,8 @@ description: Use when the user asks to verify changes, commit on a branch, push,
    - `go vet ./...`
    - `go test -race ./...`
    - `go build ./...`
-3. Check `git status` and `git diff` to ensure no secrets, `.env` files, or unrelated edits are staged.
-4. Commit using Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `refactor:`). **Never** add `Co-authored-by:` trailers.
-5. Push the branch (`git push -u origin <branch>`).
-6. Open the PR with `gh pr create --base main`, filling out `.github/pull_request_template.md` (Summary, Spec/ADR links, Changes, Verification).
+3. If behavior was implemented, ensure `README.md` is updated as the roadmap (checklist items, status, structure, benchmarks, or getting-started as affected).
+4. Check `git status` and `git diff` to ensure no secrets, `.env` files, or unrelated edits are staged.
+5. Commit using Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `refactor:`). **Never** add `Co-authored-by:` trailers.
+6. Push the branch (`git push -u origin <branch>`).
+7. Open the PR with `gh pr create --base main`, filling out `.github/pull_request_template.md` (Summary, Spec/ADR links, Changes, Verification).

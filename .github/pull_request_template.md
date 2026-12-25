@@ -14,3 +14,4 @@
 - [ ] `go vet ./...` passes
 - [ ] `go test -race ./...` passes
 - [ ] `go build ./...` passes
+- [ ] `README.md` roadmap updated (or N/A for non-implementation changes)

@@ -44,7 +44,8 @@ go run ./cmd/gateway
 3. **ADR for architectural decisions.** Record non-trivial choices in `docs/adr/NNNN-short-name.md` using `docs/adr/_template.md` (see `.agents/skills/new-adr/SKILL.md`).
 4. **Minimal, idiomatic Go.** Prefer the standard library (`net/http`, `context`, `log/slog`, `testing`) over heavy frameworks. Avoid premature abstractions and unnecessary dependencies.
 5. **Test every non-trivial behavior.** Cover edge cases listed in the spec's acceptance criteria.
-6. **Conventional Commits, no co-author trailers.** Use `feat:`, `fix:`, `docs:`, `chore:`, `test:`, `refactor:`. Do not add `Co-authored-by:` trailers.
+6. **Update `README.md` (roadmap) on every implementation.** Whenever a feature or slice is implemented, update `README.md` in the same PR — check off matching `Roadmap` items and update status, repository structure, benchmarks, or getting-started instructions if affected.
+7. **Conventional Commits, no co-author trailers.** Use `feat:`, `fix:`, `docs:`, `chore:`, `test:`, `refactor:`. Do not add `Co-authored-by:` trailers.
 
 ## Security & Domain Rules (Non-Negotiable)
 
