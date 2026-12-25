@@ -1,0 +1,58 @@
+# AGENTS.md
+
+Instructions for AI coding agents working in **TokenGate** — a multi-tenant AI Gateway written in Go exposing an OpenAI-compatible `POST /v1/chat/completions` API with resilience, cost governance, PII protection, and asynchronous telemetry.
+
+## Repository Layout
+
+- `cmd/gateway/` — HTTP proxy entrypoint (`main.go`).
+- `cmd/worker/` — Async telemetry worker consuming Redis Streams (planned).
+- `internal/config/` — Environment and runtime configuration.
+- `internal/handler/` — HTTP handlers and middleware.
+- `internal/provider/` — Provider adapters and Mock Provider.
+- `docs/specs/` — Feature specifications (Spec-Driven Development).
+- `docs/adr/` — Architecture Decision Records.
+- `.agents/skills/` — Reusable workflows for repeated repository tasks.
+- `.github/` — CI workflow and pull request template.
+
+## Commands
+
+Run from repository root:
+
+```bash
+# Format check (must produce no output)
+gofmt -l .
+
+# Static analysis
+go vet ./...
+
+# Unit/integration tests with race detector
+go test -race ./...
+
+# Build all packages
+go build ./...
+
+# Run gateway locally
+go run ./cmd/gateway
+```
+
+## Development Workflow (SDD + PRs)
+
+1. **No direct commits to `main`.** Every change goes through a branch and a Pull Request.
+2. **Spec first for features.** Before implementing behavior, create a concise spec in `docs/specs/NNN-short-name.md` using `docs/specs/_template.md` (see `.agents/skills/new-spec/SKILL.md`).
+3. **ADR for architectural decisions.** Record non-trivial choices in `docs/adr/NNNN-short-name.md` using `docs/adr/_template.md` (see `.agents/skills/new-adr/SKILL.md`).
+4. **Minimal, idiomatic Go.** Prefer the standard library (`net/http`, `context`, `log/slog`, `testing`) over heavy frameworks. Avoid premature abstractions and unnecessary dependencies.
+5. **Test every non-trivial behavior.** Cover edge cases listed in the spec's acceptance criteria.
+6. **Conventional Commits, no co-author trailers.** Use `feat:`, `fix:`, `docs:`, `chore:`, `test:`, `refactor:`. Do not add `Co-authored-by:` trailers.
+
+## Security & Domain Rules (Non-Negotiable)
+
+- Never commit `.env` files, real API keys, or secrets (keep `.env.example` sanitized).
+- Store virtual API keys (`sk-gw-...`) as cryptographic hashes only; never log or persist plaintext keys after creation.
+- Provider API keys (OpenAI, Anthropic, Gemini) stay strictly server-side.
+- Audit/telemetry logs must never store raw PII.
+- Client `4xx` errors must never trigger provider fallbacks.
+
+## Do Not Touch
+
+- Existing accepted ADRs in `docs/adr/` (supersede with a new ADR instead of rewriting history).
+- `.github/workflows/ci.yml` checks without explicit justification in the PR.
