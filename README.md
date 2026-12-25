@@ -97,8 +97,8 @@ TokenGate/
 - [ ] Virtual API keys (hashing, scopes, revocation)
 - [x] `POST /v1/chat/completions` + Mock Provider
 - [ ] First real provider adapter
-- [ ] Fallback chains & Redis-backed circuit breaker
-- [ ] Resilience tests (`CLOSED` -> `OPEN` -> `HALF-OPEN` -> `CLOSED`, fallback behavior)
+- [x] Fallback chains & Redis-backed circuit breaker
+- [x] Resilience tests (`CLOSED` -> `OPEN` -> `HALF-OPEN` -> `CLOSED`, fallback behavior)
 
 ### Phase 2 - Governance & Telemetry
 - [ ] RPM/TPM rate limiting & atomic monthly budget enforcement (Lua)
