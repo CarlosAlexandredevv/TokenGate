@@ -12,6 +12,7 @@ import (
 
 // MockConfig configures the behavior of the in-memory Mock provider.
 type MockConfig struct {
+	Name         string
 	Latency      time.Duration
 	ErrorStatus  int
 	ResponseText string
@@ -27,8 +28,11 @@ func NewMock(cfg MockConfig) *Mock {
 	return &Mock{cfg: cfg}
 }
 
-// Name returns the provider identifier.
+// Name returns the provider identifier, defaulting to "mock".
 func (m *Mock) Name() string {
+	if name := strings.TrimSpace(m.cfg.Name); name != "" {
+		return name
+	}
 	return "mock"
 }
 

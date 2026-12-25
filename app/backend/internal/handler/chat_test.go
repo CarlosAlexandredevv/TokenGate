@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 )
 
@@ -198,6 +199,64 @@ func TestChatCompletionsProviderErrorsAndTimeout(t *testing.T) {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusGatewayTimeout)
 		}
 		assertErrorEnvelope(t, rec, "timeout_error", "upstream_timeout")
+	})
+}
+
+func TestChatCompletionsFallbackHeaders(t *testing.T) {
+	payload := `{"model":"mock-model","messages":[{"role":"user","content":"hi"}]}`
+
+	t.Run("FB-02 handler returns responding fallback provider and count", func(t *testing.T) {
+		exec, err := fallback.New(fallback.Config{AttemptTimeout: time.Second}, []provider.Provider{
+			provider.NewMock(provider.MockConfig{Name: "primary", ErrorStatus: http.StatusInternalServerError}),
+			provider.NewMock(provider.MockConfig{Name: "secondary", ResponseText: "hello-fallback"}),
+		}, nil)
+		if err != nil {
+			t.Fatalf("fallback.New: %v", err)
+		}
+		mux := NewMuxWithExecutor(exec)
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("X-Gateway-Provider"); got != "secondary" {
+			t.Errorf("X-Gateway-Provider = %q, want secondary", got)
+		}
+		if got := rec.Header().Get("X-Gateway-Model"); got != "mock-model" {
+			t.Errorf("X-Gateway-Model = %q, want mock-model", got)
+		}
+		if got := rec.Header().Get("X-Gateway-Fallback-Count"); got != "1" {
+			t.Errorf("X-Gateway-Fallback-Count = %q, want 1", got)
+		}
+	})
+
+	t.Run("FB-07 handler returns last upstream error when all attempts fail", func(t *testing.T) {
+		exec, err := fallback.New(fallback.Config{AttemptTimeout: time.Second}, []provider.Provider{
+			provider.NewMock(provider.MockConfig{Name: "primary", ErrorStatus: http.StatusTooManyRequests}),
+			provider.NewMock(provider.MockConfig{Name: "secondary", ErrorStatus: http.StatusBadGateway}),
+		}, nil)
+		if err != nil {
+			t.Fatalf("fallback.New: %v", err)
+		}
+		mux := NewMuxWithExecutor(exec)
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502; body=%s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("X-Gateway-Provider"); got != "secondary" {
+			t.Errorf("X-Gateway-Provider = %q, want secondary", got)
+		}
+		if got := rec.Header().Get("X-Gateway-Fallback-Count"); got != "1" {
+			t.Errorf("X-Gateway-Fallback-Count = %q, want 1", got)
+		}
+		assertErrorEnvelope(t, rec, "server_error", "provider_error")
 	})
 }
 

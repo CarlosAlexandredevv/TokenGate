@@ -7,7 +7,7 @@
 
 ## Slices
 
-- [ ] **S1** Named Mock provider, ordered fallback executor core (happy path, retryable failover, per-attempt timeout vs parent deadline, exhausted error), and `handler.NewMuxWithExecutor` (`NewMux` preserved) - FB-01, FB-02, FB-03, FB-07
+- [x] **S1** Named Mock provider, ordered fallback executor core (happy path, retryable failover, per-attempt timeout vs parent deadline, exhausted error), and `handler.NewMuxWithExecutor` (`NewMux` preserved) - FB-01, FB-02, FB-03, FB-07
   Where: `app/backend/internal/provider/mock.go`, `app/backend/internal/fallback/executor.go`, `app/backend/internal/fallback/executor_test.go`, `app/backend/internal/handler/health.go`, `app/backend/internal/handler/chat.go`, `app/backend/internal/handler/chat_test.go`
 - [ ] **S2** Non-retryable `4xx` / `context.Canceled` stop guards and `X-Gateway-*` + `skipped_open_count` observability - FB-04, FB-05, OBS-01, OBS-02
   Where: `app/backend/internal/fallback/executor.go`, `app/backend/internal/fallback/executor_test.go`, `app/backend/internal/handler/chat.go`, `app/backend/internal/handler/chat_test.go`

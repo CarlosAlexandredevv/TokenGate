@@ -9,16 +9,17 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 )
 
 const (
 	maxRequestBodyBytes = 1 << 20 // 1 MiB
 	maxRequestIDLen     = 128
-	fallbackCountHeader = "0"
 )
 
 type errorEnvelope struct {
@@ -31,7 +32,7 @@ type errorBody struct {
 	Code    string `json:"code"`
 }
 
-func handleChatCompletions(p provider.Provider) http.HandlerFunc {
+func handleChatCompletions(exec *fallback.Executor) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		reqID := resolveRequestID(r.Header.Get("X-Request-Id"))
@@ -42,49 +43,60 @@ func handleChatCompletions(p provider.Provider) http.HandlerFunc {
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(err, &maxBytesErr) {
 				writeError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "request body exceeds 1 MiB limit")
-				logChatRequest(reqID, "", "", http.StatusRequestEntityTooLarge, time.Since(start), provider.Usage{}, "invalid_request_error", "request_too_large")
+				logChatRequest(reqID, "", "", http.StatusRequestEntityTooLarge, time.Since(start), provider.Usage{}, 0, 0, "invalid_request_error", "request_too_large")
 				return
 			}
 			writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_json", err.Error())
-			logChatRequest(reqID, "", "", http.StatusBadRequest, time.Since(start), provider.Usage{}, "invalid_request_error", "invalid_json")
+			logChatRequest(reqID, "", "", http.StatusBadRequest, time.Since(start), provider.Usage{}, 0, 0, "invalid_request_error", "invalid_json")
 			return
 		}
 
 		if err := validateChatRequest(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())
-			logChatRequest(reqID, "", req.Model, http.StatusBadRequest, time.Since(start), provider.Usage{}, "invalid_request_error", "invalid_request")
+			logChatRequest(reqID, "", req.Model, http.StatusBadRequest, time.Since(start), provider.Usage{}, 0, 0, "invalid_request_error", "invalid_request")
 			return
 		}
 
-		providerName := p.Name()
-		w.Header().Set("X-Gateway-Provider", providerName)
-		w.Header().Set("X-Gateway-Model", req.Model)
-		w.Header().Set("X-Gateway-Fallback-Count", fallbackCountHeader)
-
-		resp, err := p.ChatCompletion(r.Context(), req)
+		res, err := exec.Execute(r.Context(), req)
 		if err != nil {
+			providerName := ""
+			fallbackCount := 0
+			skippedOpen := 0
+			var attemptErr *fallback.AttemptError
+			if errors.As(err, &attemptErr) {
+				providerName = attemptErr.Provider
+				fallbackCount = attemptErr.FallbackCount
+				skippedOpen = attemptErr.SkippedOpenCount
+			}
+			w.Header().Set("X-Gateway-Provider", providerName)
+			w.Header().Set("X-Gateway-Model", req.Model)
+			w.Header().Set("X-Gateway-Fallback-Count", strconv.Itoa(fallbackCount))
+
 			if errors.Is(err, context.Canceled) {
-				logChatRequest(reqID, providerName, req.Model, 0, time.Since(start), provider.Usage{}, "client_closed", "request_canceled")
+				logChatRequest(reqID, providerName, req.Model, 0, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "client_closed", "request_canceled")
 				return
 			}
 			if errors.Is(err, context.DeadlineExceeded) {
 				writeError(w, http.StatusGatewayTimeout, "timeout_error", "upstream_timeout", "upstream provider timed out")
-				logChatRequest(reqID, providerName, req.Model, http.StatusGatewayTimeout, time.Since(start), provider.Usage{}, "timeout_error", "upstream_timeout")
+				logChatRequest(reqID, providerName, req.Model, http.StatusGatewayTimeout, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "timeout_error", "upstream_timeout")
 				return
 			}
 			var provErr *provider.Error
 			if errors.As(err, &provErr) {
 				writeError(w, provErr.StatusCode, provErr.Type, provErr.Code, provErr.Message)
-				logChatRequest(reqID, providerName, req.Model, provErr.StatusCode, time.Since(start), provider.Usage{}, provErr.Type, provErr.Code)
+				logChatRequest(reqID, providerName, req.Model, provErr.StatusCode, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, provErr.Type, provErr.Code)
 				return
 			}
 			writeError(w, http.StatusBadGateway, "server_error", "upstream_error", "upstream provider error")
-			logChatRequest(reqID, providerName, req.Model, http.StatusBadGateway, time.Since(start), provider.Usage{}, "server_error", "upstream_error")
+			logChatRequest(reqID, providerName, req.Model, http.StatusBadGateway, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "server_error", "upstream_error")
 			return
 		}
 
-		writeJSON(w, http.StatusOK, resp)
-		logChatRequest(reqID, providerName, req.Model, http.StatusOK, time.Since(start), resp.Usage, "", "")
+		w.Header().Set("X-Gateway-Provider", res.Provider)
+		w.Header().Set("X-Gateway-Model", req.Model)
+		w.Header().Set("X-Gateway-Fallback-Count", strconv.Itoa(res.FallbackCount))
+		writeJSON(w, http.StatusOK, res.Response)
+		logChatRequest(reqID, res.Provider, req.Model, http.StatusOK, time.Since(start), res.Response.Usage, res.FallbackCount, res.SkippedOpenCount, "", "")
 	}
 }
 
@@ -172,7 +184,7 @@ func writeError(w http.ResponseWriter, status int, errType, code, message string
 	})
 }
 
-func logChatRequest(reqID, providerName, model string, status int, latency time.Duration, usage provider.Usage, errType, errCode string) {
+func logChatRequest(reqID, providerName, model string, status int, latency time.Duration, usage provider.Usage, fallbackCount, skippedOpenCount int, errType, errCode string) {
 	attrs := []any{
 		"request_id", reqID,
 		"provider", providerName,
@@ -181,7 +193,8 @@ func logChatRequest(reqID, providerName, model string, status int, latency time.
 		"latency_ms", latency.Milliseconds(),
 		"prompt_tokens", usage.PromptTokens,
 		"completion_tokens", usage.CompletionTokens,
-		"fallback_count", 0,
+		"fallback_count", fallbackCount,
+		"skipped_open_count", skippedOpenCount,
 	}
 	if errType != "" {
 		attrs = append(attrs, "error_type", errType, "error_code", errCode)
