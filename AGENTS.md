@@ -4,13 +4,13 @@ Instructions for AI coding agents working in **TokenGate** — a multi-tenant AI
 
 ## Repository Layout
 
-- `backend/` — Go module (`go.mod`, `cmd/`, `internal/`).
-  - `backend/cmd/gateway/` — HTTP proxy entrypoint (`main.go`).
-  - `backend/cmd/worker/` — Async telemetry worker consuming Redis Streams (planned).
-  - `backend/internal/config/` — Environment and runtime configuration.
-  - `backend/internal/handler/` — HTTP handlers and middleware.
-  - `backend/internal/provider/` — Provider adapters and Mock Provider.
-- `frontend/` — Next.js dashboard and public Sandbox (planned, Phase 3).
+- `app/backend/` — Go module (`go.mod`, `cmd/`, `internal/`).
+  - `app/backend/cmd/gateway/` — HTTP proxy entrypoint (`main.go`).
+  - `app/backend/cmd/worker/` — Async telemetry worker consuming Redis Streams (planned).
+  - `app/backend/internal/config/` — Environment and runtime configuration.
+  - `app/backend/internal/handler/` — HTTP handlers and middleware.
+  - `app/backend/internal/provider/` — Provider adapters and Mock Provider.
+- `app/frontend/` — Next.js dashboard and public Sandbox (planned, Phase 3).
 - `docs/specs/` — Feature specifications (Spec-Driven Development).
 - `docs/adr/` — Architecture Decision Records.
 - `.agents/skills/` — Reusable workflows for repeated repository tasks.
@@ -18,7 +18,7 @@ Instructions for AI coding agents working in **TokenGate** — a multi-tenant AI
 
 ## Commands
 
-Run Go commands from `backend/`:
+Run Go commands from `app/backend/`:
 
 ```bash
 # Format check (must produce no output)

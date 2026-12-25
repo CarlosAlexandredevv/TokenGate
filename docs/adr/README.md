@@ -14,4 +14,4 @@ ADRs capture significant technical decisions, the context behind them, alternati
 | --- | --- | --- |
 | [0001](./0001-go-stdlib-first.md) | Go with a stdlib-first approach | Accepted |
 | [0002](./0002-redis-streams-telemetry.md) | Redis Streams in Go for async telemetry | Accepted |
-| [0003](./0003-monorepo-backend-frontend-layout.md) | Monorepo layout with `backend/` and `frontend/` | Accepted |
+| [0003](./0003-monorepo-backend-frontend-layout.md) | Monorepo layout with `app/backend/` and `app/frontend/` | Accepted |

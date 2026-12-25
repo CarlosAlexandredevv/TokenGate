@@ -63,7 +63,7 @@ Formal decision records will live in `docs/adr/` as the architecture evolves. St
 | Async telemetry queue | Redis Streams in Go | Reuses Redis already required for rate limiting and circuit breaking; avoids running a separate Node.js runtime (e.g., BullMQ). |
 | Atomic budget tracking | Redis Lua scripts + PostgreSQL reconciliation | Prevents concurrent requests from overshooting a tenant's monthly cap without holding DB row locks on the hot path. |
 | Development workflow | Spec-Driven Development (`docs/specs/`) + PR-based delivery | Every feature starts with a concise specification and acceptance criteria before implementation. |
-| Repository layout | Symmetric monorepo (`backend/` + `frontend/`) | Clear boundary between the Go gateway/worker and Next.js dashboard with shared specs, ADRs, and Docker Compose (see [`docs/adr/0003-monorepo-backend-frontend-layout.md`](docs/adr/0003-monorepo-backend-frontend-layout.md)). |
+| Repository layout | Symmetric monorepo (`app/backend/` + `app/frontend/`) | Clear boundary between the Go gateway/worker and Next.js dashboard with shared specs, ADRs, and Docker Compose (see [`docs/adr/0003-monorepo-backend-frontend-layout.md`](docs/adr/0003-monorepo-backend-frontend-layout.md)). |
 
 ---
 
@@ -71,16 +71,17 @@ Formal decision records will live in `docs/adr/` as the architecture evolves. St
 
 ```text
 TokenGate/
-├── backend/
-│   ├── go.mod
-│   ├── cmd/
-│   │   ├── gateway/      # HTTP proxy entrypoint
-│   │   └── worker/       # Telemetry worker (planned)
-│   └── internal/
-│       ├── config/       # Environment & runtime configuration
-│       ├── handler/      # HTTP handlers & middleware
-│       └── provider/     # Provider adapters & Mock Provider
-├── frontend/             # Next.js dashboard & sandbox (planned, Phase 3)
+├── app/
+│   ├── backend/
+│   │   ├── go.mod
+│   │   ├── cmd/
+│   │   │   ├── gateway/  # HTTP proxy entrypoint
+│   │   │   └── worker/   # Telemetry worker (planned)
+│   │   └── internal/
+│   │       ├── config/   # Environment & runtime configuration
+│   │       ├── handler/  # HTTP handlers & middleware
+│   │       └── provider/ # Provider adapters & Mock Provider
+│   └── frontend/         # Next.js dashboard & sandbox (planned, Phase 3)
 ├── docs/
 │   ├── specs/            # Feature specs (SDD)
 │   └── adr/              # Architecture Decision Records
@@ -136,7 +137,7 @@ Currently the repository contains only the initial Go scaffold.
 **Prerequisites:** Go `1.27+`
 
 ```bash
-cd backend
+cd app/backend
 go run ./cmd/gateway
 ```
 

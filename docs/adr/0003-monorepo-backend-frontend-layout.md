@@ -1,4 +1,4 @@
-# 0003 — Monorepo layout with `backend/` and `frontend/`
+# 0003 — Monorepo layout with `app/backend/` and `app/frontend/`
 
 - **Status:** Accepted
 - **Date:** 2026-12-25
@@ -9,10 +9,10 @@ TokenGate combines a Go API gateway/worker and a Next.js observability dashboard
 
 ## Decision
 
-Adopt a symmetric monorepo layout:
+Adopt a symmetric monorepo layout grouped under `app/`:
 
-- `backend/` — Go module (`go.mod`, `cmd/`, `internal/`).
-- `frontend/` — Next.js dashboard and public Sandbox (Phase 3).
+- `app/backend/` — Go module (`go.mod`, `cmd/`, `internal/`).
+- `app/frontend/` — Next.js dashboard and public Sandbox (Phase 3).
 - Root — shared docs (`docs/specs/`, `docs/adr/`), `AGENTS.md`, `.github/`, and `docker-compose.yml`.
 
 ## Alternatives Considered
@@ -22,5 +22,5 @@ Adopt a symmetric monorepo layout:
 
 ## Consequences
 
-- Clear, symmetric boundary between Go and Next.js for Dockerfiles, path-filtered CI jobs, and portfolio readability.
-- Go commands and CI jobs must run with `backend/` as their working directory.
+- Clear, symmetric boundary between Go and Next.js under `app/`, keeping root clean for docs, CI, and orchestration files.
+- Go commands and CI jobs must run with `app/backend/` as their working directory.
