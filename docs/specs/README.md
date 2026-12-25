@@ -1,0 +1,16 @@
+# Feature Specifications (SDD)
+
+Every feature in **TokenGate** starts with a short, verifiable specification before implementation begins.
+
+## Naming & Lifecycle
+
+- File format: `docs/specs/NNN-short-name.md` (zero-padded 3-digit sequence, e.g., `001-local-config.md`).
+- Start from [`_template.md`](./_template.md).
+- Keep specs focused on **one PR-sized slice**: contract, invariants, edge cases, and acceptance criteria.
+- Status values: `Draft` → `Approved` → `Implemented` (or `Superseded`).
+
+## Index
+
+| ID | Title | Status |
+| --- | --- | --- |
+| — | _No specs yet — Phase 1 starts next._ | — |
