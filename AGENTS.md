@@ -14,8 +14,7 @@ Instructions for AI coding agents working in **TokenGate** - a multi-tenant AI G
 - `docs/specs/` - Legacy feature specifications (001–002).
 - `.specs/` - Spec-Driven Development workspace managed by `tlc-spec-driven` (created lazily per feature).
 - `docs/adr/` - Architecture Decision Records.
-- `.agent/skills/tlc-spec-driven/` - Tech Leads Club SDD framework (`@tech-leads-club/agent-skills`).
-- `.agents/skills/` - Reusable repository workflows (`new-adr`, `open-pr`, legacy `new-spec`).
+- `.agents/skills/` - Agent skills: `tlc-spec-driven` (Tech Leads Club SDD framework) and repo workflows (`new-adr`, `open-pr`, legacy `new-spec`).
 - `.github/` - CI workflow and pull request template.
 
 ## Commands
@@ -42,7 +41,7 @@ go run ./cmd/gateway
 ## Development Workflow (SDD + PRs)
 
 1. **No direct commits to `main`.** Every change goes through a branch and a Pull Request.
-2. **Spec first for features (`tlc-spec-driven`).** Before implementing behavior, follow `.agent/skills/tlc-spec-driven/SKILL.md` (Specify → Design → Tasks → Execute, auto-sized by complexity, storing artifacts under `.specs/`). Existing specs `001`–`002` remain in `docs/specs/`.
+2. **Spec first for features (`tlc-spec-driven`).** Before implementing behavior, follow `.agents/skills/tlc-spec-driven/SKILL.md` (Specify → Design → Tasks → Execute, auto-sized by complexity, storing artifacts under `.specs/`). Existing specs `001`–`002` remain in `docs/specs/`.
 3. **ADR for architectural decisions.** Record non-trivial choices in `docs/adr/NNNN-short-name.md` using `docs/adr/_template.md` (see `.agents/skills/new-adr/SKILL.md`).
 4. **Minimal, idiomatic Go.** Prefer the standard library (`net/http`, `context`, `log/slog`, `testing`) over heavy frameworks. Avoid premature abstractions and unnecessary dependencies.
 5. **Test every non-trivial behavior.** Cover edge cases listed in the spec's acceptance criteria.
