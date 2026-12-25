@@ -1,4 +1,4 @@
-# 0001 — Go with a stdlib-first approach
+# 0001 - Go with a stdlib-first approach
 
 - **Status:** Accepted
 - **Date:** 2026-12-25

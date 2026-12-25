@@ -1,4 +1,4 @@
-# 0002 — Redis Streams in Go for async telemetry
+# 0002 - Redis Streams in Go for async telemetry
 
 - **Status:** Accepted
 - **Date:** 2026-12-25

@@ -1,22 +1,24 @@
 # AGENTS.md
 
-Instructions for AI coding agents working in **TokenGate** — a multi-tenant AI Gateway written in Go exposing an OpenAI-compatible `POST /v1/chat/completions` API with resilience, cost governance, PII protection, and asynchronous telemetry.
+Instructions for AI coding agents working in **TokenGate** - a multi-tenant AI Gateway written in Go exposing an OpenAI-compatible `POST /v1/chat/completions` API with resilience, cost governance, PII protection, and asynchronous telemetry.
 
 ## Repository Layout
 
-- `cmd/gateway/` — HTTP proxy entrypoint (`main.go`).
-- `cmd/worker/` — Async telemetry worker consuming Redis Streams (planned).
-- `internal/config/` — Environment and runtime configuration.
-- `internal/handler/` — HTTP handlers and middleware.
-- `internal/provider/` — Provider adapters and Mock Provider.
-- `docs/specs/` — Feature specifications (Spec-Driven Development).
-- `docs/adr/` — Architecture Decision Records.
-- `.agents/skills/` — Reusable workflows for repeated repository tasks.
-- `.github/` — CI workflow and pull request template.
+- `app/backend/` - Go module (`go.mod`, `cmd/`, `internal/`).
+  - `app/backend/cmd/gateway/` - HTTP proxy entrypoint (`main.go`).
+  - `app/backend/cmd/worker/` - Async telemetry worker consuming Redis Streams (planned).
+  - `app/backend/internal/config/` - Environment and runtime configuration.
+  - `app/backend/internal/handler/` - HTTP handlers and middleware.
+  - `app/backend/internal/provider/` - Provider adapters and Mock Provider.
+- `app/frontend/` - Next.js dashboard and public Sandbox (planned, Phase 3).
+- `docs/specs/` - Feature specifications (Spec-Driven Development).
+- `docs/adr/` - Architecture Decision Records.
+- `.agents/skills/` - Reusable workflows for repeated repository tasks.
+- `.github/` - CI workflow and pull request template.
 
 ## Commands
 
-Run from repository root:
+Run Go commands from `app/backend/`:
 
 ```bash
 # Format check (must produce no output)

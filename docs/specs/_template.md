@@ -1,4 +1,4 @@
-# NNN — Feature Title
+# NNN - Feature Title
 
 - **Status:** Draft
 - **Phase:** Phase 1 | Phase 2 | Phase 3
