@@ -1,0 +1,160 @@
+# TokenGate
+
+> **Status:** Early development (Phase 0 — Architecture & Foundations).
+
+**TokenGate** is a multi-tenant AI Gateway written in Go that sits between client applications and LLM providers (OpenAI, Anthropic, Google Gemini). It provides a single OpenAI-compatible API (`POST /v1/chat/completions`) with built-in resilience, cost governance, PII protection, and asynchronous observability.
+
+---
+
+## Why TokenGate?
+
+Applications calling LLM providers directly face four recurring production problems:
+
+- **Operational fragility:** provider `429`, `5xx`, or latency spikes break user-facing flows.
+- **Unbounded cost:** no per-tenant monthly budget cap or visibility into cost per route.
+- **Privacy exposure:** prompts may leak sensitive data (PII) to external APIs before sanitization.
+- **Fragmented observability:** no centralized tracking for latency (P50/P95), token usage, fallbacks, and errors.
+
+TokenGate centralizes these concerns at the edge with minimal latency overhead.
+
+---
+
+## Planned Architecture
+
+```mermaid
+flowchart LR
+    Client["Client SDK / App"] -->|"Bearer sk-gw-..."| GW["TokenGate API (Go)"]
+    GW -->|"Auth, Rate Limit, Budget (Lua), Circuit Breaker"| Redis["Redis"]
+    GW -->|"PII Guardrail (block / redact)"| Adapter["Provider Adapters"]
+    Adapter --> OpenAI["OpenAI"]
+    Adapter --> Anthropic["Anthropic"]
+    Adapter --> Gemini["Google Gemini"]
+    Adapter --> Mock["Mock Provider"]
+    GW -.->|"Async event (XADD)"| Streams["Redis Streams"]
+    Streams --> Worker["Telemetry Worker (Go)"]
+    Worker --> PG["PostgreSQL"]
+    GW -->|"Config / Keys / Routes"| PG
+    Web["Next.js Dashboard & Sandbox"] --> GW
+    Web --> PG
+    GW -.->|"Traces & Metrics"| OTel["OpenTelemetry"]
+```
+
+---
+
+## Core Capabilities
+
+- **Multi-tenant virtual keys:** `sk-gw-<random>` keys stored as secure hashes (shown once at creation), scoped to allowed models/routes, RPM/TPM limits, monthly USD budget, and status (`active` / `revoked`). Provider API keys never leave the gateway.
+- **Unified OpenAI-compatible contract:** `POST /v1/chat/completions` supporting both JSON and Server-Sent Events (`text/event-stream`) with accurate input/output token accounting, plus a configurable Mock Provider (latency, `429`/`500` injection, timeouts) for tests, benchmarks, and sandbox demos.
+- **Routing, fallback & distributed circuit breaker:** ordered provider/model chains per route with automatic fallback on timeouts, network errors, `429`, and `5xx` (never on client `4xx`). Circuit breaker state (`CLOSED` → `OPEN` → `HALF-OPEN` → `CLOSED`) is shared in Redis. Responses include `X-Gateway-Provider`, `X-Gateway-Model`, `X-Gateway-Fallback-Count`, and `X-Request-Id`.
+- **Rate limiting & atomic budget enforcement:** per-tenant RPM/TPM limits in Redis, soft-limit alert at 80% of monthly spend (once per billing cycle), and hard-limit blocking at 100% (`402`/`429` with `budget_exceeded`). Concurrent spend updates use atomic Redis operations (Lua script) reconciled to PostgreSQL.
+- **Pre-flight PII guardrail:** detects CPF, CNPJ, email, phone numbers, and credit card numbers (with Luhn validation) before forwarding to providers. Per-tenant policy: `off`, `block` (`422 Unprocessable Entity`), or `redact` (`[CPF_1]`, `[EMAIL_1]`, etc.). Audit logs never persist raw PII.
+- **Asynchronous telemetry & auditing:** cost calculated from a versioned per-model pricing table. Detailed request logs are published to **Redis Streams** off the hot path and persisted to PostgreSQL by a dedicated Go worker.
+- **Observability & dashboard:** structured logs with `request_id`, OpenTelemetry traces/metrics, and a Next.js dashboard with metrics (requests, spend vs. budget, error/fallback rates, P50/P95 latency), searchable trace logs, key/route management, and a public Mock Sandbox.
+
+---
+
+## Key Technical Decisions
+
+Formal decision records will live in `docs/adr/` as the architecture evolves. Starting choices:
+
+| Decision | Choice | Rationale |
+| --- | --- | --- |
+| Core language | Go (`stdlib`-first) | Low latency, low memory footprint, strong concurrency primitives, and minimal external dependencies (`net/http`, `context`, `log/slog`, `testing`). |
+| Async telemetry queue | Redis Streams in Go | Reuses Redis already required for rate limiting and circuit breaking; avoids running a separate Node.js runtime (e.g., BullMQ). |
+| Atomic budget tracking | Redis Lua scripts + PostgreSQL reconciliation | Prevents concurrent requests from overshooting a tenant's monthly cap without holding DB row locks on the hot path. |
+| Development workflow | Spec-Driven Development (`docs/specs/`) + PR-based delivery | Every feature starts with a concise specification and acceptance criteria before implementation. |
+
+---
+
+## Planned Repository Structure
+
+```text
+TokenGate/
+├── cmd/
+│   ├── gateway/          # HTTP proxy entrypoint
+│   └── worker/           # Telemetry worker (planned)
+├── internal/
+│   ├── config/           # Environment & runtime configuration
+│   ├── handler/          # HTTP handlers & middleware
+│   └── provider/         # Provider adapters & Mock Provider
+├── docs/
+│   ├── specs/            # Feature specs (SDD) — planned
+│   └── adr/              # Architecture Decision Records — planned
+├── web/                  # Next.js dashboard & sandbox (planned)
+└── docker-compose.yml    # Full local stack (planned)
+```
+
+---
+
+## Roadmap
+
+### Phase 1 — Core Proxy
+- [ ] Local infrastructure (`docker-compose.yml` with PostgreSQL and Redis) & config loader
+- [ ] Virtual API keys (hashing, scopes, revocation)
+- [ ] `POST /v1/chat/completions` + Mock Provider + first real provider adapter
+- [ ] Fallback chains & Redis-backed circuit breaker
+- [ ] Resilience tests (`CLOSED` → `OPEN` → `HALF-OPEN` → `CLOSED`, fallback behavior)
+
+### Phase 2 — Governance & Telemetry
+- [ ] RPM/TPM rate limiting & atomic monthly budget enforcement (Lua)
+- [ ] Pre-flight PII guardrail (`off`, `block`, `redact`)
+- [ ] Streaming SSE with accurate token accounting
+- [ ] Async telemetry pipeline (Redis Streams + Go worker + PostgreSQL)
+- [ ] OpenTelemetry instrumentation & k6 load benchmark
+- [ ] Concurrency & PII unit/integration tests
+
+### Phase 3 — Product & Showcase
+- [ ] Next.js observability & management dashboard
+- [ ] Interactive public Sandbox mode
+- [ ] Public demo deployment
+- [ ] Final benchmark results and architecture walkthrough
+
+### Future / Optional
+- [ ] Semantic caching with PostgreSQL + `pgvector` (`X-Cache: HIT`, `$0` cost at cosine similarity `>= 0.95`)
+- [ ] Infrastructure as Code (AWS via Terraform or CDK)
+
+---
+
+## Benchmarks
+
+Target: **< 30 ms P95 gateway overhead** measured against the built-in Mock Provider with `k6`.
+
+| Metric | Target | Current |
+| --- | --- | --- |
+| Gateway overhead (P95) | `< 30 ms` | _Pending Phase 2 k6 benchmark_ |
+| Error rate (mock baseline) | `0%` | _Pending Phase 2 k6 benchmark_ |
+
+---
+
+## Getting Started
+
+Currently the repository contains only the initial Go scaffold.
+
+**Prerequisites:** Go `1.27+`
+
+```bash
+go run ./cmd/gateway
+```
+
+Once Phase 1 is complete, a single command will start the full stack:
+
+```bash
+docker compose up
+```
+
+---
+
+## Contributing & Workflow
+
+Development follows a spec-first, PR-based workflow:
+
+1. Write a short feature spec under `docs/specs/` (contract, edge cases, acceptance criteria).
+2. Document significant architectural choices as an ADR under `docs/adr/`.
+3. Implement on a feature branch with tests covering the spec.
+4. Open a pull request against `main`.
+
+---
+
+## License
+
+MIT — _to be added._
