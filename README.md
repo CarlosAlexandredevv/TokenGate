@@ -1,6 +1,6 @@
 # TokenGate
 
-> **Status:** Early development (Phase 0 - Architecture & Foundations).
+> **Status:** Active development (Phase 1 - Core Proxy).
 
 **TokenGate** is a multi-tenant AI Gateway written in Go that sits between client applications and LLM providers (OpenAI, Anthropic, Google Gemini). It provides a single OpenAI-compatible API (`POST /v1/chat/completions`) with built-in resilience, cost governance, PII protection, and asynchronous observability.
 
@@ -93,9 +93,10 @@ TokenGate/
 ## Roadmap
 
 ### Phase 1 - Core Proxy
-- [ ] Local infrastructure (`docker-compose.yml` with PostgreSQL and Redis) & config loader
+- [x] Local infrastructure (`docker-compose.yml` with PostgreSQL and Redis) & config loader
 - [ ] Virtual API keys (hashing, scopes, revocation)
-- [ ] `POST /v1/chat/completions` + Mock Provider + first real provider adapter
+- [x] `POST /v1/chat/completions` + Mock Provider
+- [ ] First real provider adapter
 - [ ] Fallback chains & Redis-backed circuit breaker
 - [ ] Resilience tests (`CLOSED` -> `OPEN` -> `HALF-OPEN` -> `CLOSED`, fallback behavior)
 
