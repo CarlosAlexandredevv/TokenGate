@@ -1,6 +1,6 @@
 # TokenGate
 
-> **Status:** Early development (Phase 0 — Architecture & Foundations).
+> **Status:** Early development (Phase 0 - Architecture & Foundations).
 
 **TokenGate** is a multi-tenant AI Gateway written in Go that sits between client applications and LLM providers (OpenAI, Anthropic, Google Gemini). It provides a single OpenAI-compatible API (`POST /v1/chat/completions`) with built-in resilience, cost governance, PII protection, and asynchronous observability.
 
@@ -45,7 +45,7 @@ flowchart LR
 
 - **Multi-tenant virtual keys:** `sk-gw-<random>` keys stored as secure hashes (shown once at creation), scoped to allowed models/routes, RPM/TPM limits, monthly USD budget, and status (`active` / `revoked`). Provider API keys never leave the gateway.
 - **Unified OpenAI-compatible contract:** `POST /v1/chat/completions` supporting both JSON and Server-Sent Events (`text/event-stream`) with accurate input/output token accounting, plus a configurable Mock Provider (latency, `429`/`500` injection, timeouts) for tests, benchmarks, and sandbox demos.
-- **Routing, fallback & distributed circuit breaker:** ordered provider/model chains per route with automatic fallback on timeouts, network errors, `429`, and `5xx` (never on client `4xx`). Circuit breaker state (`CLOSED` → `OPEN` → `HALF-OPEN` → `CLOSED`) is shared in Redis. Responses include `X-Gateway-Provider`, `X-Gateway-Model`, `X-Gateway-Fallback-Count`, and `X-Request-Id`.
+- **Routing, fallback & distributed circuit breaker:** ordered provider/model chains per route with automatic fallback on timeouts, network errors, `429`, and `5xx` (never on client `4xx`). Circuit breaker state (`CLOSED` -> `OPEN` -> `HALF-OPEN` -> `CLOSED`) is shared in Redis. Responses include `X-Gateway-Provider`, `X-Gateway-Model`, `X-Gateway-Fallback-Count`, and `X-Request-Id`.
 - **Rate limiting & atomic budget enforcement:** per-tenant RPM/TPM limits in Redis, soft-limit alert at 80% of monthly spend (once per billing cycle), and hard-limit blocking at 100% (`402`/`429` with `budget_exceeded`). Concurrent spend updates use atomic Redis operations (Lua script) reconciled to PostgreSQL.
 - **Pre-flight PII guardrail:** detects CPF, CNPJ, email, phone numbers, and credit card numbers (with Luhn validation) before forwarding to providers. Per-tenant policy: `off`, `block` (`422 Unprocessable Entity`), or `redact` (`[CPF_1]`, `[EMAIL_1]`, etc.). Audit logs never persist raw PII.
 - **Asynchronous telemetry & auditing:** cost calculated from a versioned per-model pricing table. Detailed request logs are published to **Redis Streams** off the hot path and persisted to PostgreSQL by a dedicated Go worker.
@@ -71,35 +71,35 @@ Formal decision records will live in `docs/adr/` as the architecture evolves. St
 
 ```text
 TokenGate/
-├── app/
-│   ├── backend/
-│   │   ├── go.mod
-│   │   ├── cmd/
-│   │   │   ├── gateway/  # HTTP proxy entrypoint
-│   │   │   └── worker/   # Telemetry worker (planned)
-│   │   └── internal/
-│   │       ├── config/   # Environment & runtime configuration
-│   │       ├── handler/  # HTTP handlers & middleware
-│   │       └── provider/ # Provider adapters & Mock Provider
-│   └── frontend/         # Next.js dashboard & sandbox (planned, Phase 3)
-├── docs/
-│   ├── specs/            # Feature specs (SDD)
-│   └── adr/              # Architecture Decision Records
-└── docker-compose.yml    # Full local stack (planned)
+|-- app/
+|   |-- backend/
+|   |   |-- go.mod
+|   |   |-- cmd/
+|   |   |   |-- gateway/  # HTTP proxy entrypoint
+|   |   |   `-- worker/   # Telemetry worker (planned)
+|   |   `-- internal/
+|   |       |-- config/   # Environment & runtime configuration
+|   |       |-- handler/  # HTTP handlers & middleware
+|   |       `-- provider/ # Provider adapters & Mock Provider
+|   `-- frontend/         # Next.js dashboard & sandbox (planned, Phase 3)
+|-- docs/
+|   |-- specs/            # Feature specs (SDD)
+|   `-- adr/              # Architecture Decision Records
+`-- docker-compose.yml    # Full local stack (planned)
 ```
 
 ---
 
 ## Roadmap
 
-### Phase 1 — Core Proxy
+### Phase 1 - Core Proxy
 - [ ] Local infrastructure (`docker-compose.yml` with PostgreSQL and Redis) & config loader
 - [ ] Virtual API keys (hashing, scopes, revocation)
 - [ ] `POST /v1/chat/completions` + Mock Provider + first real provider adapter
 - [ ] Fallback chains & Redis-backed circuit breaker
-- [ ] Resilience tests (`CLOSED` → `OPEN` → `HALF-OPEN` → `CLOSED`, fallback behavior)
+- [ ] Resilience tests (`CLOSED` -> `OPEN` -> `HALF-OPEN` -> `CLOSED`, fallback behavior)
 
-### Phase 2 — Governance & Telemetry
+### Phase 2 - Governance & Telemetry
 - [ ] RPM/TPM rate limiting & atomic monthly budget enforcement (Lua)
 - [ ] Pre-flight PII guardrail (`off`, `block`, `redact`)
 - [ ] Streaming SSE with accurate token accounting
@@ -107,7 +107,7 @@ TokenGate/
 - [ ] OpenTelemetry instrumentation & k6 load benchmark
 - [ ] Concurrency & PII unit/integration tests
 
-### Phase 3 — Product & Showcase
+### Phase 3 - Product & Showcase
 - [ ] Next.js observability & management dashboard
 - [ ] Interactive public Sandbox mode
 - [ ] Public demo deployment
@@ -162,4 +162,4 @@ Development follows a spec-first, PR-based workflow:
 
 ## License
 
-MIT — _to be added._
+MIT - _to be added._
