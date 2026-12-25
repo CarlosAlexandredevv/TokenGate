@@ -59,7 +59,7 @@ Success: [how to verify]
 
 ### 4. Write Tests (derived from spec, not from implementation)
 
-If the slice includes tests (per `.specs/STATE.md` `## Testing` for each layer it touches):
+If the slice includes tests (per `docs/specs/STATE.md` `## Testing` for each layer it touches):
 
 1. Write the test file(s) covering the slice's acceptance criteria.
 2. Tests MUST be derived from the `spec.md` criteria of the IDs the slice closes - **not** from the implementation. Each test encodes what the spec requires; never write tests by reading the code and asserting what it currently does.
@@ -154,7 +154,7 @@ After the gate check passes:
 After the gate is green, close the slice record **before** creating the commit. Never leave `tasks.md` still open after a successful slice commit - a crash between those steps is how resume redoes finished work.
 
 1. Check the slice's box in `tasks.md`. Nothing else is marked: proofs come from the test names at the end.
-2. Create **one** commit with the slice's implementation and its tests. Where the repo tracks `.specs/`, that mark goes in the same commit; where its `.gitignore` excludes `.specs/`, they stay local and are not forced in - the repo decides what it versions.
+2. Create **one** commit with the slice's implementation and its tests. Where the repo tracks `docs/specs/`, that mark goes in the same commit; where its `.gitignore` excludes `docs/specs/`, they stay local and are not forced in - the repo decides what it versions.
 
 Each slice gets its own commit immediately after verification. Never put two slices in one commit.
 
@@ -164,7 +164,7 @@ Each slice gets its own commit immediately after verification. Never put two sli
 
 - One slice = one commit
 - Description references what was DONE, not what was planned
-- Include only files the slice touches - plus the `tasks.md` mark for this slice when the repo tracks `.specs/`
+- Include only files the slice touches - plus the `tasks.md` mark for this slice when the repo tracks `docs/specs/`
 - Never sneak in "while I'm here" changes
 - The slice's tests go in the same commit
 
@@ -218,7 +218,7 @@ When the last slice of the feature is committed, close it:
 
 - **One slice at a time** - Thin, end to end, committed
 - **Reuses save tokens** - Copy patterns, don't reinvent
-- **Status then commit** - Mark the slice complete in `tasks.md` before its commit, and include that update in it when the repo tracks `.specs/`
+- **Status then commit** - Mark the slice complete in `tasks.md` before its commit, and include that update in it when the repo tracks `docs/specs/`
 - **Stay surgical** - Touch only what's necessary
 - **Commit per slice** - Clean git history enables bisect and rollback
 - **Never "while I'm here"** - Scope creep during implementation is the #1 quality killer
@@ -234,7 +234,7 @@ When the last slice of the feature is committed, close it:
 
 When work is interrupted, paused, or a session ends before the feature is complete:
 
-1. Open `.specs/STATE.md`.
+1. Open `docs/specs/STATE.md`.
 2. Locate the `## Handoff` section.
 3. **Replace only that section's body** with the current snapshot (feature, phase/slice, completed, in-progress `file:line`, next step, blockers, uncommitted files, branch). See [memory.md](memory.md) for the exact format.
 4. Do NOT touch the `## Decisions` section above it - decisions are written only during Design.

@@ -102,7 +102,7 @@ request binds: it is the result the user expects, and the user does not have to 
 - a code, a field - is a departure you ask about, never a reason to make the source non-binding.
 
 **A binding source lives in files.** Export each frame or state to
-`.specs/features/[feature]/captures/` and show each one on its `Sources` line,
+`docs/specs/[feature]/captures/` and show each one on its `Sources` line,
 `![<name>](captures/<file>) - binding - <what it draws>`, so whoever approves sees the screen.
 
 **A screen with a binding source points at it.** Each screen or state the source draws gets one
@@ -110,7 +110,7 @@ criterion naming the gesture that reaches it and its capture file:
 
 ```
 3. WHEN a member uses "Update card" THEN the system SHALL show the form in
-   `.specs/features/billing/captures/card-form.png`
+   `docs/specs/billing/captures/card-form.png`
 ```
 
 The builder matches the image for composition and look. Do not retype the screen into criteria;
@@ -119,7 +119,7 @@ behind a form. Labels and sentences the capture draws are copied character for c
 data - names, quantities, dates - is not transcribed: the builder recreates it with the capture open.
 
 **Departing from a binding source is the user's call.** Removing, renaming or changing something it
-draws is asked, with your recommendation. The answer becomes an `AD-NNN` in `.specs/STATE.md` whose
+draws is asked, with your recommendation. The answer becomes an `AD-NNN` in `docs/specs/STATE.md` whose
 rationale quotes the question and the option chosen, and each departure gets a row in
 `## Differences from the source` citing it.
 
@@ -152,7 +152,7 @@ Each answer goes into the spec in the turn it arrives, twice: the user's words, 
 
 ---
 
-## Template: `.specs/features/[feature]/spec.md`
+## Template: `docs/specs/[feature]/spec.md`
 
 ```markdown
 # [Feature Name] Specification

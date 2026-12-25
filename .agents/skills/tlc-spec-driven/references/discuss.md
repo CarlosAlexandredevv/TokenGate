@@ -21,7 +21,7 @@ The output - `context.md` - feeds directly into Design and Tasks:
 
 ### 1. Analyze the Feature
 
-Read `.specs/features/[feature]/spec.md` and identify the domain:
+Read `docs/specs/[feature]/spec.md` and identify the domain:
 
 | Domain                         | Gray areas to explore                                         |
 | ------------------------------ | ------------------------------------------------------------- |
@@ -61,13 +61,13 @@ Write it in the turn the answers arrive, each reply quoted verbatim under spec.m
 
 ---
 
-## Template: `.specs/features/[feature]/context.md`
+## Template: `docs/specs/[feature]/context.md`
 
 ```markdown
 # [Feature] Context
 
 **Gathered:** [date]
-**Spec:** `.specs/features/[feature]/spec.md`
+**Spec:** `docs/specs/[feature]/spec.md`
 **Status:** Ready for design
 
 ---

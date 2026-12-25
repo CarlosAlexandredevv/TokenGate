@@ -32,7 +32,7 @@ command with a pipe is refused, since its exit code would be only the last comma
 Usage:
   python3 <skill-dir>/scripts/check_proofs.py <feature> [--root DIR]
 
-Writes .specs/features/<feature>/proofs.md. Exit 0 every proof passed on a clean tree, 1 otherwise,
+Writes docs/specs/<feature>/proofs.md. Exit 0 every proof passed on a clean tree, 1 otherwise,
 2 usage error.
 """
 
@@ -169,11 +169,11 @@ def screens_verdicts(fdir):
 
 
 def dirty_paths(root):
-    """Uncommitted paths outside .specs/: the proofs ran on the working tree, not on HEAD."""
+    """Uncommitted paths outside docs/specs/: the proofs ran on the working tree, not on HEAD."""
     p = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True)
     if p.returncode != 0:
         return []
-    return [ln[3:] for ln in p.stdout.splitlines() if ln[3:] and not ln[3:].startswith(".specs/")]
+    return [ln[3:] for ln in p.stdout.splitlines() if ln[3:] and not ln[3:].startswith("docs/specs/")]
 
 
 def git_head(root):
@@ -196,7 +196,7 @@ def main(argv=None):
     ap.add_argument("--root", default=".")
     a = ap.parse_args(argv)
     root = os.path.abspath(a.root)
-    fdir = os.path.join(root, ".specs", "features", a.feature)
+    fdir = os.path.join(root, "docs", "specs", a.feature)
     checks_path = checks_file(fdir)
     if not os.path.exists(checks_path):
         print(f"check_proofs: no tasks.md (or spec.md) under {fdir}", file=sys.stderr)

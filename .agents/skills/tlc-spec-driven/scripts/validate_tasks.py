@@ -27,8 +27,8 @@ Usage:
 
   Invoke from the skill directory that ships this script (not the project root).
   target    Path to a tasks.md, a feature directory, or a project root.
-            Omitted -> auto-detect the single feature under <root>/.specs/features/.
-  --root    Project root that contains .specs/ (default: current dir).
+            Omitted -> auto-detect the single feature under <root>/docs/specs/.
+  --root    Project root that contains docs/specs/ (default: current dir).
   --strict  Treat warnings as errors.
 
 Exit codes: 0 pass, 1 errors found (or warnings under --strict), 2 usage error.
@@ -60,8 +60,8 @@ def resolve_tasks(target, root):
             if os.path.isfile(cand):
                 return cand
             return _autodetect(target)
-        # Not a path: treat as a feature name under <root>/.specs/features/<name>/
-        cand = os.path.join(root, ".specs", "features", target, "tasks.md")
+        # Not a path: treat as a feature name under <root>/docs/specs/<name>/
+        cand = os.path.join(root, "docs", "specs", target, "tasks.md")
         if os.path.isfile(cand):
             return cand
         return None
@@ -69,7 +69,7 @@ def resolve_tasks(target, root):
 
 
 def _autodetect(root):
-    base = os.path.join(root, ".specs", "features")
+    base = os.path.join(root, "docs", "specs")
     if not os.path.isdir(base):
         return None
     features = [d for d in sorted(os.listdir(base)) if os.path.isfile(os.path.join(base, d, "tasks.md"))]

@@ -2,7 +2,7 @@
 
 Build: `bin/rubocop app/billing`
 Run billing: `bin/rails test test/billing/dunning_test.rb test/billing/status_map_test.rb -v`
-Plan: `.specs/features/billing/plan.md`
+Plan: `docs/specs/billing/plan.md`
 
 ## Intent
 

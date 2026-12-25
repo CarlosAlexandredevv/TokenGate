@@ -24,14 +24,14 @@ Plan and implement features with precision. Thin vertical slices. Right tools. Z
 
 **Loading this skill's files.** Reference files live under `references/` in this skill's own directory (where this `SKILL.md` resides). Resolve them relative to the skill directory, never the workspace root. When a step tells you to read a reference, read it to the end before acting.
 
-**Running this skill's scripts.** Every `scripts/*.py` lives under that same skill directory: run `python3 <skill-dir>/scripts/<name>.py ...`, never `python3 scripts/...` from the project root. Project data under `.specs/` is read and written relative to the project root (pass `--root` when the cwd is elsewhere). Run a script rather than read it: its messages say what to change. On Windows, where `python3` may be the Microsoft Store alias, run `python` or `py -3`.
+**Running this skill's scripts.** Every `scripts/*.py` lives under that same skill directory: run `python3 <skill-dir>/scripts/<name>.py ...`, never `python3 scripts/...` from the project root. Project data under `docs/specs/` is read and written relative to the project root (pass `--root` when the cwd is elsewhere). Run a script rather than read it: its messages say what to change. On Windows, where `python3` may be the Microsoft Store alias, run `python` or `py -3`.
 
 **Execution contract - every slice, non-negotiable (holds even if you do not open the reference files):**
 
 1. **Ask, then stop for approval.** Every gray area that is the user's - scope, product behaviour, a departure from a binding source - is asked before the spec is presented; an assumption never stands in for one. Approving the spec and approving the tasks are the two stops for a human. When nobody is there to answer, end your turn with the questions. Each approval is written as `**Approved**: <date> - user: "<their words>"` in spec.md and tasks.md; one the user did not give is never written. Every answer goes into its file in the turn it arrives, quoted verbatim under spec.md `## Answers` with the criteria that carry it - the chat does not survive a compaction. An Assumptions row with `Confirmed? n` is a question not yet asked: ask it before the approval; none survives it.
 2. **The plan is read cold before it is built.** A feature with a `design.md` and no binding capture gets one fresh sub-agent that never saw the chat. It reports what contradicts the code, what nobody decided and the failures nothing handles; you resolve each finding as fixed, contested with a file, or escalated to the user. One round ([review.md](references/review.md)).
 3. Tests derive from the spec's acceptance criteria and assert spec-defined outcomes - they never mirror the implementation.
-4. The build goes slice by slice: S1 is the thinnest path through every layer, each later slice widens it, and each slice names the requirements it closes. The gate must pass before a slice is done - the test runner decides, not self-assessment. One commit per slice, with `tasks.md` marked complete before it - and inside it when the repo tracks `.specs/`; where the repo ignores `.specs/`, the commit holds only the code and its tests, and never forces them in. Never two slices in one commit; never weaken, skip, or delete tests to make them pass - `check_commit.py` refuses a commit that does.
+4. The build goes slice by slice: S1 is the thinnest path through every layer, each later slice widens it, and each slice names the requirements it closes. The gate must pass before a slice is done - the test runner decides, not self-assessment. One commit per slice, with `tasks.md` marked complete before it - and inside it when the repo tracks `docs/specs/`; where the repo ignores `docs/specs/`, the commit holds only the code and its tests, and never forces them in. Never two slices in one commit; never weaken, skip, or delete tests to make them pass - `check_commit.py` refuses a commit that does.
 5. **Every requirement has a test named after its ID** (`BILL-02 suspends the account on a failed charge`). tasks.md names the commands that run the feature's tests and print each test's name, one `**Run <name>**:` line each; what a test does not prove - a screen's picture, a walk - goes in an optional `## Checks`, naming the requirement it covers. After the LAST slice, `check_proofs.py` runs each `Run` line once at `HEAD`, one at a time, passes each requirement whose ID a green run prints, and runs the build; then a fresh **Verifier** (author ≠ verifier) runs **always**, never prompted - it reads the diff against the spec and the user's quoted answers, confirms each suspected Major behavior with one throwaway probe at `HEAD`, and reports only what a probe showed wrong; anything else, a weak test included, is a note. Done means every finding is closed by a commit, or by the user's decision in their words, and `validate_verification.py` exits 0.
 6. **A screen is held to its design.** A capture that comes with the request binds unless the user called it inspiration; its criterion cites the capture file. Each state a capture draws is saved as `captures/<capture>.running.png` from a browser window at the capture's size - an image resized afterwards shows another layout - and a fresh screens sub-agent retakes and judges it ([verify-screens.md](references/verify-screens.md)).
 7. **Where rules run.** Every rule that changes what a user sees - including filtering, searching, sorting and counting - runs in a layer the repo's tests reach.
@@ -46,7 +46,7 @@ Plan and implement features with precision. Thin vertical slices. Right tools. Z
 | Before the first slice | `validate_tasks.py <feature> --execute` - the same checks, the spec and tasks each approved in the user's words, and the `**Build**:` line run once: red before any change stops |
 | Before each commit | `check_commit.py --message "<msg>"` - the message, and no test deleted, skipped, suppressed or with assertions lost against `HEAD`; it also prints what follows the last slice |
 | After the last slice, and after the fix | `check_proofs.py <feature>` - one row per requirement, writes `proofs.md` |
-| Before declaring the feature done | `validate_verification.py <feature>` - proofs green at the last code commit (only `.specs/` files other than spec.md and tasks.md may change after it), clean tree, findings closed (a commit, or the user's words), pictures judged in round 1 or 2 (a row the user accepted passes), walk logged, both approvals written |
+| Before declaring the feature done | `validate_verification.py <feature>` - proofs green at the last code commit (only `docs/specs/` files other than spec.md and tasks.md may change after it), clean tree, findings closed (a commit, or the user's words), pictures judged in round 1 or 2 (a row the user accepted passes), walk logged, both approvals written |
 | After editing a script or a template | `selftest.py` |
 
 Skip a script only when no code-execution tool is available; then perform the same checks by reading the artifact.
@@ -76,23 +76,24 @@ Skip a script only when no code-execution tool is available; then perform the sa
 
 **Safety valve:** Even when Tasks is skipped, Execute ALWAYS starts by listing the slices inline (see [implement.md](references/implement.md)). If that listing reveals more than three slices, STOP and create a formal `tasks.md` - the Tasks phase was wrongly skipped.
 
-## .specs Structure
+## `docs/specs/` Structure
 
 ```
-.specs/
+docs/specs/
 ├── STATE.md            # Project memory: Decisions log (AD-NNN), ## Testing (once per repo), Handoff snapshot
+├── README.md           # Spec index and lifecycle
+├── _template.md        # Legacy single-file template (001–002)
 ├── LESSONS.md          # Self-improving lessons playbook (rendered by scripts/lessons.py - do not hand-edit)
 ├── lessons.json        # Canonical lessons state (machine-owned)
-└── features/
-    └── [feature]/
-        ├── spec.md          # Must never, External behavior, criteria each starting with its ID, Answers quoted, Differences from the source, Sources
-        ├── captures/        # binding design files, and <capture>.running.png pictures
-        ├── context.md       # User decisions for gray areas (only when discuss is triggered)
-        ├── design.md        # Architecture & components, and the mechanism behind each Must never row (only for Large/Complex)
-        ├── tasks.md         # Gate, Run and Build lines; one line per slice with the IDs it closes; ## Handoff
-        ├── proofs.md        # written by check_proofs.py: every proof at HEAD, and each run's output
-        ├── screens.md       # the screens sub-agent's inventory and verdict, per picture
-        └── verification.md  # the Verifier's findings, each closed by a commit, and its notes
+└── [NNN-feature]/
+    ├── spec.md          # Must never, External behavior, criteria each starting with its ID, Answers quoted, Differences from the source, Sources
+    ├── captures/        # binding design files, and <capture>.running.png pictures
+    ├── context.md       # User decisions for gray areas (only when discuss is triggered)
+    ├── design.md        # Architecture & components, and the mechanism behind each Must never row (only for Large/Complex)
+    ├── tasks.md         # Gate, Run and Build lines; one line per slice with the IDs it closes; ## Handoff
+    ├── proofs.md        # written by check_proofs.py: every proof at HEAD, and each run's output
+    ├── screens.md       # the screens sub-agent's inventory and verdict, per picture
+    └── verification.md  # the Verifier's findings, each closed by a commit, and its notes
 ```
 
 **Create artifacts lazily.** Write each file only when its phase produces content - never scaffold empty `context.md`, `design.md`, or `tasks.md` up front. Absence is the correct state for a skipped phase.
@@ -106,14 +107,14 @@ Skip a script only when no code-execution tool is available; then perform the sa
 **Resume work - a new session, or after a compaction:**
 
 1. Re-read this file, then the reference for the phase the files show. A summary keeps the task, not these rules.
-2. Read `.specs/STATE.md` Decisions and the feature's files - `spec.md` and `tasks.md` (their `**Approved**:` lines, marks and `## Handoff`), `proofs.md`, `verification.md`, `screens.md` - and reconcile them against git: evidence wins over a note. Where each file puts you: [memory.md](references/memory.md).
+2. Read `docs/specs/STATE.md` Decisions and the feature's files - `spec.md` and `tasks.md` (their `**Approved**:` lines, marks and `## Handoff`), `proofs.md`, `verification.md`, `screens.md` - and reconcile them against git: evidence wins over a note. Where each file puts you: [memory.md](references/memory.md).
 3. After a compaction in the middle of a run, continue when the files and git agree; stop only on a conflict. In a new session, propose the reconciled next step before writing code.
 
 ## Context Loading Strategy
 
 Load only what the current step needs:
 
-- `.specs/STATE.md` - Decisions section (read at Specify and Design, re-read on resume); Handoff section (read on resume only)
+- `docs/specs/STATE.md` - Decisions section (read at Specify and Design, re-read on resume); Handoff section (read on resume only)
 - confirmed lessons - load at Specify and Design via `python3 <skill-dir>/scripts/lessons.py list --status confirmed` ([lessons.md](references/lessons.md)); confirmed only, never candidates
 - spec.md, context.md, design.md, tasks.md - when the step works from them
 
@@ -153,7 +154,7 @@ Never load several feature specs or several architecture docs at once.
 
 ## Knowledge
 
-Facts you look up, decisions you ask. Look in the codebase and its conventions first, then the project docs and `.specs/STATE.md`, then library documentation, then the web. Never invent an API, a pattern or a behaviour: "I could not find documentation for this" beats a plausible fabrication, and anything you could not confirm is said to be uncertain.
+Facts you look up, decisions you ask. Look in the codebase and its conventions first, then the project docs and `docs/specs/STATE.md`, then library documentation, then the web. Never invent an API, a pattern or a behaviour: "I could not find documentation for this" beats a plausible fabrication, and anything you could not confirm is said to be uncertain.
 
 ## Requires
 

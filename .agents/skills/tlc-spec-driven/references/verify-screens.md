@@ -48,7 +48,7 @@ A picture with one `differs` row `diverges`; otherwise it `matches`.
 
 ## Report
 
-Write `.specs/features/<feature>/screens.md`: the verdict table, then one inventory per picture.
+Write `docs/specs/<feature>/screens.md`: the verdict table, then one inventory per picture.
 
 ```markdown
 # <Feature> screens

@@ -18,7 +18,7 @@ There is one round and no second reviewer. **No sub-agent, or it fails twice:** 
 ## What the Reviewer Receives
 
 - `spec.md`, `context.md` when it exists, and `design.md`.
-- The `## Decisions` section of `.specs/STATE.md`.
+- The `## Decisions` section of `docs/specs/STATE.md`.
 - Read-only access to the repository.
 - The brief below, word for word, with the feature's path.
 
@@ -29,7 +29,7 @@ Never the conversation, the author's notes or the Handoff.
 ```
 You review a plan before anyone builds it. You did not see the conversation behind it.
 Read only the files you were given and the repository. Fix nothing.
-Your only write is .specs/features/<feature>/review.md, in the shape below.
+Your only write is docs/specs/<feature>/review.md, in the shape below.
 
 1. Paraphrase first, 2 to 5 sentences each: "What this builds" and "How the system works today,
    per these files". A part you cannot paraphrase is a Blocker. Do not smooth over a gap.

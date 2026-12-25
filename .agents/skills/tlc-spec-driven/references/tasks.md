@@ -4,7 +4,7 @@
 
 **Skip this phase when:** There are ≤3 obvious steps. In that case, the slices are implicit - go straight to Execute and list them inline in your implementation plan.
 
-**Write each fact once.** tasks.md holds what no other file holds: the order of the slices, the files each touches, the gate commands and the live `## Handoff`. What a requirement means lives in spec.md, how it is built in design.md, how the repo tests in `.specs/STATE.md`. A slice names the IDs it closes; it does not restate them.
+**Write each fact once.** tasks.md holds what no other file holds: the order of the slices, the files each touches, the gate commands and the live `## Handoff`. What a requirement means lives in spec.md, how it is built in design.md, how the repo tests in `docs/specs/STATE.md`. A slice names the IDs it closes; it does not restate them.
 
 ## Slices, not atomic tasks
 
@@ -20,11 +20,11 @@
 
 ### 1. Read the design
 
-Read `.specs/features/[feature]/design.md` and its `review.md` before writing the slices. Every review finding is resolved first ([review.md](review.md)).
+Read `docs/specs/[feature]/design.md` and its `review.md` before writing the slices. Every review finding is resolved first ([review.md](review.md)).
 
 ### 2. How this repo tests - once per repo
 
-`.specs/STATE.md` `## Testing` records, for the whole repo, which test type each code layer gets, how deep, where the files go and the commands that run them. When it is there, use it. When it is not, write it once, before this feature's slices:
+`docs/specs/STATE.md` `## Testing` records, for the whole repo, which test type each code layer gets, how deep, where the files go and the commands that run them. When it is there, use it. When it is not, write it once, before this feature's slices:
 
 - **Read the project's own guidelines first:** `AGENTS.md`, any tool-specific rules file, `CONTRIBUTING.md`, `docs/`, the README's testing section, coverage thresholds in the runner's config or CI. They set the depth; existing tests set only style, location and framework, and are a floor, not a ceiling.
 - **No guideline:** domain and business logic map 1:1 to the spec's criteria and every listed edge case; routes cover happy, edge and error paths; schema and config get the build gate only.
@@ -77,7 +77,7 @@ Present the slices for approval and stop: this is the second stop for a human, a
 
 ---
 
-## Template: `.specs/features/[feature]/tasks.md`
+## Template: `docs/specs/[feature]/tasks.md`
 
 ```markdown
 # [Feature] Tasks

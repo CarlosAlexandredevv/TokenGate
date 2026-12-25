@@ -16,7 +16,7 @@ What it checks (heuristic markdown inspection, not a full parser):
   ERROR  - a capture under captures/ with no Sources line, non-binding with no quote of the user,
            not cited by a criterion, or not shown as an image (`![..](captures/..)`)
   ERROR  - a binding source and no `## Differences from the source`, or a row not confirmed under an
-           active AD-NNN in .specs/STATE.md
+           active AD-NNN in docs/specs/STATE.md
   WARN   - an AC has SHALL but no recognizable EARS lead keyword
   WARN   - template placeholder rows are still present (spec not filled in)
   WARN   - open questions are not explicitly resolved
@@ -33,8 +33,8 @@ Usage:
 
   Invoke from the skill directory that ships this script (not the project root).
   target    Path to a spec.md, a feature directory, or a project root.
-            Omitted -> auto-detect the single feature under <root>/.specs/features/.
-  --root    Project root that contains .specs/ (default: current dir).
+            Omitted -> auto-detect the single feature under <root>/docs/specs/.
+  --root    Project root that contains docs/specs/ (default: current dir).
   --strict  Treat warnings as errors.
 
 Exit codes: 0 pass, 1 errors found (or warnings under --strict), 2 usage error.
@@ -77,8 +77,8 @@ def resolve_spec(target, root):
                 return cand
             # maybe it's a project root
             return _autodetect(target)
-        # Not a path: treat as a feature name under <root>/.specs/features/<name>/
-        cand = os.path.join(root, ".specs", "features", target, "spec.md")
+        # Not a path: treat as a feature name under <root>/docs/specs/<name>/
+        cand = os.path.join(root, "docs", "specs", target, "spec.md")
         if os.path.isfile(cand):
             return cand
         return None
@@ -86,7 +86,7 @@ def resolve_spec(target, root):
 
 
 def _autodetect(root):
-    base = os.path.join(root, ".specs", "features")
+    base = os.path.join(root, "docs", "specs")
     if not os.path.isdir(base):
         return None
     features = [
@@ -393,10 +393,10 @@ def _body(lines, name):
 
 
 def _active_decisions(spec_path):
-    """AD ids marked active in .specs/STATE.md (the project root is the folder holding .specs/)."""
+    """AD ids marked active in docs/specs/STATE.md (the project root is the folder holding docs/specs/)."""
     cur = os.path.dirname(os.path.abspath(spec_path))
     while True:
-        state = os.path.join(cur, ".specs", "STATE.md")
+        state = os.path.join(cur, "docs", "specs", "STATE.md")
         if os.path.isfile(state):
             with open(state, encoding="utf-8") as f:
                 return {m.group(0) for ln in f if "active" in ln.lower() for m in AD_ID_RE.finditer(ln)}
@@ -452,7 +452,7 @@ def check_sources(lines, spec_path):
                     errors.append(f"Differences '{cells[0][:40]}': Confirmed is '{confirmed[:20]}' - departing from a "
                                   "binding source is the user's call; ask it")
                 elif not any(m in active for m in AD_ID_RE.findall(confirmed)):
-                    errors.append(f"Differences '{cells[0][:40]}': cites no active AD-NNN in .specs/STATE.md - the "
+                    errors.append(f"Differences '{cells[0][:40]}': cites no active AD-NNN in docs/specs/STATE.md - the "
                                   "decision holds the question and the answer")
     return errors
 

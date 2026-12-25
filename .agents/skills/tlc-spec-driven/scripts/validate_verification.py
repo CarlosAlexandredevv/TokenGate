@@ -8,7 +8,7 @@ pass/fail run as the closing step. It reads the artifacts, never the target code
 
 What it checks:
   ERROR  - no verification.md, or no proofs.md (run check_proofs.py)
-  ERROR  - proofs.md written at a commit with code changed since (only .specs/ may change after it), or over uncommitted changes
+  ERROR  - proofs.md written at a commit with code changed since (only docs/specs/ may change after it), or over uncommitted changes
   ERROR  - a check in checks.md with no row in proofs.md, or a row that is not `pass`
   ERROR  - checks.md names `Build:` commands and proofs.md has no Build row, or one that failed
   ERROR  - no `## Findings` section in verification.md, or a finding whose `Closed` names neither the fix
@@ -28,7 +28,7 @@ What it checks:
 Usage:
   python3 <skill-dir>/scripts/validate_verification.py [feature] [--root DIR] [--strict]
 
-  Pass --root when cwd is not the project that contains .specs/.
+  Pass --root when cwd is not the project that contains docs/specs/.
 
 Exit codes: 0 ok, 1 the feature is not done, 2 usage error.
 """
@@ -54,7 +54,7 @@ USER_QUOTE_RE = re.compile(r'user\s*:\s*["\u201c][^"\u201d]{2,}["\u201d]', re.IG
 
 
 def _feature_dirs(root):
-    base = os.path.join(root, ".specs", "features")
+    base = os.path.join(root, "docs", "specs")
     if not os.path.isdir(base):
         return base, []
     return base, [d for d in sorted(os.listdir(base)) if os.path.isdir(os.path.join(base, d))]
@@ -280,7 +280,7 @@ def _git_head(root):
 
 def _changed_since(root, sha):
     """Paths changed from `sha` to HEAD, relative to the project root, which may sit below the repo's
-    top. A path outside the project gets a `../` so it never reads as `.specs/`. None when `sha` is not
+    top. A path outside the project gets a `../` so it never reads as `docs/specs/`. None when `sha` is not
     an ancestor of HEAD: a proof written on another branch proves nothing here."""
     def git(*args):
         try:
@@ -300,13 +300,13 @@ def _changed_since(root, sha):
 
 def _proofs_stale(root, fdir, sha):
     """Why proofs written at `sha` no longer hold at HEAD, or None. Commits after them that touch only
-    .specs/ (the report, a closed finding) change no code the proofs ran on, so they owe no rerun.
+    docs/specs/ (the report, a closed finding) change no code the proofs ran on, so they owe no rerun.
     spec.md and tasks.md do: they hold the requirements and the commands the proofs ran."""
     owed = {os.path.relpath(f, root).replace(os.sep, "/") for f in (plan_file(fdir), checks_file(fdir))}
     changed = _changed_since(root, sha)
     if changed is None:
         return ", which is not an ancestor of HEAD"
-    rerun = [c for c in changed if not c.startswith(".specs/") or c in owed]
+    rerun = [c for c in changed if not c.startswith("docs/specs/") or c in owed]
     return f" and {', '.join(rerun[:3])} changed since" if rerun else None
 
 
@@ -455,7 +455,7 @@ def _resolve(root, feature):
     if len(dirs) == 1:
         return [(os.path.join(base, dirs[0]), dirs[0])]
     if not dirs:
-        print("validate_verification: no features under .specs/features/ - nothing to check.")
+        print("validate_verification: no features under docs/specs/ - nothing to check.")
         return []
     picked = [(os.path.join(base, d), d) for d in dirs if _appears_complete(os.path.join(base, d))]
     if not picked:
@@ -469,7 +469,7 @@ def main(argv=None):
         description="Completion gate: a done feature needs a real PASS report its own rows do not contradict.",
     )
     p.add_argument("feature", nargs="?", default=None, help="Feature dir or name")
-    p.add_argument("--root", default=".", help="Project root containing .specs/ (default: current dir)")
+    p.add_argument("--root", default=".", help="Project root containing docs/specs/ (default: current dir)")
     p.add_argument("--strict", action="store_true", help="Treat warnings as errors")
     p.add_argument("--allow-empty", action="store_true",
                    help="Exit 0 when there is no completed feature to gate (repo-wide sweeps)")
