@@ -36,15 +36,27 @@ func TestLoadFromDefaults(t *testing.T) {
 	if cfg.ShutdownTimeout != 10*time.Second {
 		t.Errorf("ShutdownTimeout = %v, want 10s", cfg.ShutdownTimeout)
 	}
+	if cfg.MockLatency != 0 {
+		t.Errorf("MockLatency = %v, want 0s", cfg.MockLatency)
+	}
+	if cfg.MockErrorStatus != 0 {
+		t.Errorf("MockErrorStatus = %d, want 0", cfg.MockErrorStatus)
+	}
+	if cfg.MockResponseText != "" {
+		t.Errorf("MockResponseText = %q, want empty", cfg.MockResponseText)
+	}
 }
 
 func TestLoadFromCustomValues(t *testing.T) {
 	env := map[string]string{
-		"PORT":             "9090",
-		"LOG_LEVEL":        "DEBUG",
-		"SHUTDOWN_TIMEOUT": "25s",
-		"DATABASE_URL":     "postgresql://user:pass@db:5432/app",
-		"REDIS_URL":        "rediss://cache:6380/1",
+		"PORT":               "9090",
+		"LOG_LEVEL":          "DEBUG",
+		"SHUTDOWN_TIMEOUT":   "25s",
+		"DATABASE_URL":       "postgresql://user:pass@db:5432/app",
+		"REDIS_URL":          "rediss://cache:6380/1",
+		"MOCK_LATENCY":       "250ms",
+		"MOCK_ERROR_STATUS":  "429",
+		"MOCK_RESPONSE_TEXT": "  hello mock  ",
 	}
 
 	cfg, err := LoadFrom(mapLookup(env))
@@ -66,6 +78,15 @@ func TestLoadFromCustomValues(t *testing.T) {
 	}
 	if cfg.RedisURL != env["REDIS_URL"] {
 		t.Errorf("RedisURL = %q, want %q", cfg.RedisURL, env["REDIS_URL"])
+	}
+	if cfg.MockLatency != 250*time.Millisecond {
+		t.Errorf("MockLatency = %v, want 250ms", cfg.MockLatency)
+	}
+	if cfg.MockErrorStatus != 429 {
+		t.Errorf("MockErrorStatus = %d, want 429", cfg.MockErrorStatus)
+	}
+	if cfg.MockResponseText != "hello mock" {
+		t.Errorf("MockResponseText = %q, want %q", cfg.MockResponseText, "hello mock")
 	}
 }
 
@@ -134,6 +155,31 @@ func TestLoadFromErrors(t *testing.T) {
 			name:    "negative SHUTDOWN_TIMEOUT",
 			mutate:  func(m map[string]string) { m["SHUTDOWN_TIMEOUT"] = "-5s" },
 			wantErr: "SHUTDOWN_TIMEOUT",
+		},
+		{
+			name:    "invalid MOCK_LATENCY format",
+			mutate:  func(m map[string]string) { m["MOCK_LATENCY"] = "slow" },
+			wantErr: "MOCK_LATENCY",
+		},
+		{
+			name:    "negative MOCK_LATENCY",
+			mutate:  func(m map[string]string) { m["MOCK_LATENCY"] = "-10ms" },
+			wantErr: "MOCK_LATENCY",
+		},
+		{
+			name:    "non-numeric MOCK_ERROR_STATUS",
+			mutate:  func(m map[string]string) { m["MOCK_ERROR_STATUS"] = "err" },
+			wantErr: "MOCK_ERROR_STATUS",
+		},
+		{
+			name:    "MOCK_ERROR_STATUS below 400",
+			mutate:  func(m map[string]string) { m["MOCK_ERROR_STATUS"] = "200" },
+			wantErr: "MOCK_ERROR_STATUS",
+		},
+		{
+			name:    "MOCK_ERROR_STATUS above 599",
+			mutate:  func(m map[string]string) { m["MOCK_ERROR_STATUS"] = "600" },
+			wantErr: "MOCK_ERROR_STATUS",
 		},
 	}
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/CarlosAlexandredevv/TokenGate/internal/config"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/handler"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 )
 
 func main() {
@@ -33,9 +34,15 @@ func run() error {
 	}))
 	slog.SetDefault(logger)
 
+	mockProvider := provider.NewMock(provider.MockConfig{
+		Latency:      cfg.MockLatency,
+		ErrorStatus:  cfg.MockErrorStatus,
+		ResponseText: cfg.MockResponseText,
+	})
+
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
-		Handler:           handler.NewMux(),
+		Handler:           handler.NewMux(mockProvider),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
