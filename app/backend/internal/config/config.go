@@ -10,23 +10,42 @@ import (
 )
 
 const (
-	defaultPort            = 8080
-	defaultLogLevel        = "info"
-	defaultShutdownTimeout = 10 * time.Second
-	defaultMockLatency     = 0
-	defaultMockErrorStatus = 0
+	defaultPort                = 8080
+	defaultLogLevel            = "info"
+	defaultShutdownTimeout     = 10 * time.Second
+	defaultMockLatency         = 0
+	defaultMockErrorStatus     = 0
+	defaultAttemptTimeout      = 10 * time.Second
+	defaultCBFailureThreshold  = 5
+	defaultCBCooldown          = 30 * time.Second
+	defaultCBHalfOpenMaxProbes = 1
+	minDefaultCBProbeLease     = 10 * time.Second
 )
+
+// MockTargetConfig holds per-target overrides for a named mock provider in FallbackChain.
+type MockTargetConfig struct {
+	Latency      time.Duration
+	ErrorStatus  int
+	ResponseText string
+}
 
 // Config holds validated runtime configuration for the gateway.
 type Config struct {
-	Port             int
-	LogLevel         slog.Level
-	ShutdownTimeout  time.Duration
-	DatabaseURL      string
-	RedisURL         string
-	MockLatency      time.Duration
-	MockErrorStatus  int
-	MockResponseText string
+	Port                int
+	LogLevel            slog.Level
+	ShutdownTimeout     time.Duration
+	DatabaseURL         string
+	RedisURL            string
+	MockLatency         time.Duration
+	MockErrorStatus     int
+	MockResponseText    string
+	FallbackChain       []string
+	AttemptTimeout      time.Duration
+	CBFailureThreshold  int
+	CBCooldown          time.Duration
+	CBHalfOpenMaxProbes int
+	CBProbeLease        time.Duration
+	MockTargets         map[string]MockTargetConfig
 }
 
 // Load reads and validates configuration from process environment variables.
@@ -67,22 +86,72 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
-	mockErrorStatus, err := parseMockErrorStatus(lookup)
+	mockErrorStatus, err := parseErrorStatus(lookup, "MOCK_ERROR_STATUS", defaultMockErrorStatus)
 	if err != nil {
 		return Config{}, err
 	}
 
 	mockResponseText, _ := lookup("MOCK_RESPONSE_TEXT")
+	trimmedMockResponseText := strings.TrimSpace(mockResponseText)
+
+	fallbackChain, err := parseFallbackChain(lookup)
+	if err != nil {
+		return Config{}, err
+	}
+
+	attemptTimeout, err := parseDuration(lookup, "ATTEMPT_TIMEOUT", defaultAttemptTimeout, false)
+	if err != nil {
+		return Config{}, err
+	}
+
+	cbFailureThreshold, err := parsePositiveInt(lookup, "CB_FAILURE_THRESHOLD", defaultCBFailureThreshold)
+	if err != nil {
+		return Config{}, err
+	}
+
+	cbCooldown, err := parseDuration(lookup, "CB_COOLDOWN", defaultCBCooldown, false)
+	if err != nil {
+		return Config{}, err
+	}
+
+	cbHalfOpenMaxProbes, err := parsePositiveInt(lookup, "CB_HALF_OPEN_MAX_PROBES", defaultCBHalfOpenMaxProbes)
+	if err != nil {
+		return Config{}, err
+	}
+	if cbHalfOpenMaxProbes != 1 {
+		return Config{}, fmt.Errorf("invalid CB_HALF_OPEN_MAX_PROBES %d: must equal 1", cbHalfOpenMaxProbes)
+	}
+
+	defaultProbeLease := max(attemptTimeout*2, minDefaultCBProbeLease)
+	cbProbeLease, err := parseDuration(lookup, "CB_PROBE_LEASE", defaultProbeLease, false)
+	if err != nil {
+		return Config{}, err
+	}
+	if cbProbeLease <= attemptTimeout {
+		return Config{}, fmt.Errorf("invalid CB_PROBE_LEASE %s: must be greater than ATTEMPT_TIMEOUT %s", cbProbeLease, attemptTimeout)
+	}
+
+	mockTargets, err := parseMockTargets(lookup, fallbackChain, mockLatency, mockErrorStatus, trimmedMockResponseText)
+	if err != nil {
+		return Config{}, err
+	}
 
 	return Config{
-		Port:             port,
-		LogLevel:         logLevel,
-		ShutdownTimeout:  shutdownTimeout,
-		DatabaseURL:      dbURL,
-		RedisURL:         redisURL,
-		MockLatency:      mockLatency,
-		MockErrorStatus:  mockErrorStatus,
-		MockResponseText: strings.TrimSpace(mockResponseText),
+		Port:                port,
+		LogLevel:            logLevel,
+		ShutdownTimeout:     shutdownTimeout,
+		DatabaseURL:         dbURL,
+		RedisURL:            redisURL,
+		MockLatency:         mockLatency,
+		MockErrorStatus:     mockErrorStatus,
+		MockResponseText:    trimmedMockResponseText,
+		FallbackChain:       fallbackChain,
+		AttemptTimeout:      attemptTimeout,
+		CBFailureThreshold:  cbFailureThreshold,
+		CBCooldown:          cbCooldown,
+		CBHalfOpenMaxProbes: cbHalfOpenMaxProbes,
+		CBProbeLease:        cbProbeLease,
+		MockTargets:         mockTargets,
 	}, nil
 }
 
@@ -135,17 +204,93 @@ func parseDuration(lookup func(string) (string, bool), key string, fallback time
 	return d, nil
 }
 
-func parseMockErrorStatus(lookup func(string) (string, bool)) (int, error) {
-	raw, ok := lookup("MOCK_ERROR_STATUS")
+func parseErrorStatus(lookup func(string) (string, bool), key string, fallback int) (int, error) {
+	raw, ok := lookup(key)
 	if !ok || strings.TrimSpace(raw) == "" {
-		return defaultMockErrorStatus, nil
+		return fallback, nil
 	}
 
 	status, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil || (status != 0 && (status < 400 || status > 599)) {
-		return 0, fmt.Errorf("invalid MOCK_ERROR_STATUS %q: must be 0 or an HTTP error status between 400 and 599", raw)
+		return 0, fmt.Errorf("invalid %s %q: must be 0 or an HTTP error status between 400 and 599", key, raw)
 	}
 	return status, nil
+}
+
+func parsePositiveInt(lookup func(string) (string, bool), key string, fallback int) (int, error) {
+	raw, ok := lookup(key)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return fallback, nil
+	}
+
+	val, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || val <= 0 {
+		return 0, fmt.Errorf("invalid %s %q: must be a positive integer", key, raw)
+	}
+	return val, nil
+}
+
+func parseFallbackChain(lookup func(string) (string, bool)) ([]string, error) {
+	raw, ok := lookup("FALLBACK_CHAIN")
+	if !ok || strings.TrimSpace(raw) == "" {
+		return []string{"mock"}, nil
+	}
+
+	parts := strings.Split(raw, ",")
+	chain := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		name := strings.TrimSpace(part)
+		if name == "" {
+			return nil, fmt.Errorf("invalid FALLBACK_CHAIN %q: contains an empty target name", raw)
+		}
+		if !isValidTargetName(name) {
+			return nil, fmt.Errorf("invalid FALLBACK_CHAIN target %q: must match [a-zA-Z0-9_-]+", name)
+		}
+		if _, dup := seen[name]; dup {
+			return nil, fmt.Errorf("invalid FALLBACK_CHAIN %q: duplicate target %q", raw, name)
+		}
+		seen[name] = struct{}{}
+		chain = append(chain, name)
+	}
+	return chain, nil
+}
+
+func isValidTargetName(name string) bool {
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && !isDigit && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return len(name) > 0
+}
+
+func parseMockTargets(lookup func(string) (string, bool), chain []string, defaultLatency time.Duration, defaultStatus int, defaultText string) (map[string]MockTargetConfig, error) {
+	targets := make(map[string]MockTargetConfig, len(chain))
+	for _, name := range chain {
+		prefix := "FALLBACK_TARGET_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_"
+		lat, err := parseDuration(lookup, prefix+"LATENCY", defaultLatency, true)
+		if err != nil {
+			return nil, err
+		}
+		status, err := parseErrorStatus(lookup, prefix+"ERROR_STATUS", defaultStatus)
+		if err != nil {
+			return nil, err
+		}
+		text := defaultText
+		if raw, ok := lookup(prefix + "RESPONSE_TEXT"); ok && strings.TrimSpace(raw) != "" {
+			text = strings.TrimSpace(raw)
+		}
+		targets[name] = MockTargetConfig{
+			Latency:      lat,
+			ErrorStatus:  status,
+			ResponseText: text,
+		}
+	}
+	return targets, nil
 }
 
 func parseRequiredURL(lookup func(string) (string, bool), key string, allowedSchemes ...string) (string, error) {
