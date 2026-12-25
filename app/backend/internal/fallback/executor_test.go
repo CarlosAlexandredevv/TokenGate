@@ -193,3 +193,119 @@ func TestFallbackCore(t *testing.T) {
 		}
 	})
 }
+
+func TestFallbackGuardsAndObservability(t *testing.T) {
+	req := provider.ChatRequest{
+		Model:    "gpt-test",
+		Messages: []provider.Message{{Role: "user", Content: "hello"}},
+	}
+
+	t.Run("FB-04 client 4xx stops immediately without fallback or recording failure", func(t *testing.T) {
+		br := &fakeBreaker{}
+		p1 := provider.NewMock(provider.MockConfig{Name: "primary", ErrorStatus: http.StatusBadRequest})
+		p2 := &stubProvider{name: "secondary", fn: func(context.Context, provider.ChatRequest) (provider.ChatResponse, error) {
+			t.Fatal("secondary must not be called after client 4xx")
+			return provider.ChatResponse{}, nil
+		}}
+
+		exec, err := New(Config{AttemptTimeout: time.Second}, []provider.Provider{p1, p2}, br)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		_, err = exec.Execute(context.Background(), req)
+		var provErr *provider.Error
+		if !errors.As(err, &provErr) || provErr.StatusCode != http.StatusBadRequest {
+			t.Fatalf("err = %v, want 400 provider.Error", err)
+		}
+		if len(br.failureCalls) != 0 {
+			t.Fatalf("failureCalls = %v, want none on 4xx", br.failureCalls)
+		}
+	})
+
+	t.Run("FB-04 client 4xx on fallback stops chain immediately", func(t *testing.T) {
+		br := &fakeBreaker{}
+		p1 := provider.NewMock(provider.MockConfig{Name: "p1", ErrorStatus: http.StatusInternalServerError})
+		p2 := provider.NewMock(provider.MockConfig{Name: "p2", ErrorStatus: http.StatusUnprocessableEntity})
+		p3 := &stubProvider{name: "p3", fn: func(context.Context, provider.ChatRequest) (provider.ChatResponse, error) {
+			t.Fatal("p3 must not be called after p2 returned 422")
+			return provider.ChatResponse{}, nil
+		}}
+
+		exec, err := New(Config{AttemptTimeout: time.Second}, []provider.Provider{p1, p2, p3}, br)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		_, err = exec.Execute(context.Background(), req)
+		var provErr *provider.Error
+		if !errors.As(err, &provErr) || provErr.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("err = %v, want 422 provider.Error", err)
+		}
+		var attemptErr *AttemptError
+		if !errors.As(err, &attemptErr) || attemptErr.Provider != "p2" || attemptErr.FallbackCount != 1 {
+			t.Fatalf("attemptErr = %+v, want provider=p2 fallback_count=1", attemptErr)
+		}
+		if len(br.failureCalls) != 1 || br.failureCalls[0] != "p1" {
+			t.Fatalf("failureCalls = %v, want [p1] only", br.failureCalls)
+		}
+	})
+
+	t.Run("FB-05 client cancel stops immediately without fallback or recording failure", func(t *testing.T) {
+		br := &fakeBreaker{}
+		ctx, cancel := context.WithCancel(context.Background())
+		p1 := &stubProvider{name: "p1", fn: func(callCtx context.Context, _ provider.ChatRequest) (provider.ChatResponse, error) {
+			cancel()
+			<-callCtx.Done()
+			return provider.ChatResponse{}, callCtx.Err()
+		}}
+		p2 := &stubProvider{name: "p2", fn: func(context.Context, provider.ChatRequest) (provider.ChatResponse, error) {
+			t.Fatal("p2 must not be called after context.Canceled")
+			return provider.ChatResponse{}, nil
+		}}
+
+		exec, err := New(Config{AttemptTimeout: time.Second}, []provider.Provider{p1, p2}, br)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		_, err = exec.Execute(ctx, req)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		var attemptErr *AttemptError
+		if !errors.As(err, &attemptErr) || attemptErr.Provider != "p1" || attemptErr.FallbackCount != 0 {
+			t.Fatalf("attemptErr = %+v, want provider=p1 fallback_count=0", attemptErr)
+		}
+		if len(br.failureCalls) != 0 {
+			t.Fatalf("failureCalls = %v, want none on cancel", br.failureCalls)
+		}
+	})
+
+	t.Run("OBS-01 reports skipped open and failed counts accurately", func(t *testing.T) {
+		br := &fakeBreaker{
+			allowFn: func(_ context.Context, p string) (breaker.Permit, error) {
+				if p == "p1-open" {
+					return breaker.Permit{Allowed: false, State: breaker.StateOpen}, nil
+				}
+				return breaker.Permit{Allowed: true, State: breaker.StateClosed}, nil
+			},
+		}
+		p1 := provider.NewMock(provider.MockConfig{Name: "p1-open"})
+		p2 := provider.NewMock(provider.MockConfig{Name: "p2-500", ErrorStatus: http.StatusInternalServerError})
+		p3 := provider.NewMock(provider.MockConfig{Name: "p3-ok", ResponseText: "ok"})
+
+		exec, err := New(Config{AttemptTimeout: time.Second}, []provider.Provider{p1, p2, p3}, br)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		res, err := exec.Execute(context.Background(), req)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if res.Provider != "p3-ok" || res.FallbackCount != 2 || res.SkippedOpenCount != 1 {
+			t.Fatalf("unexpected metadata: %+v", res)
+		}
+	})
+}

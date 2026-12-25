@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/breaker"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 )
@@ -258,7 +259,90 @@ func TestChatCompletionsFallbackHeaders(t *testing.T) {
 		}
 		assertErrorEnvelope(t, rec, "server_error", "provider_error")
 	})
+
+	t.Run("FB-05 handler logs request_canceled without fallback", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		exec, err := fallback.New(fallback.Config{AttemptTimeout: time.Second}, []provider.Provider{
+			provider.NewMock(provider.MockConfig{Name: "primary"}),
+			provider.NewMock(provider.MockConfig{Name: "secondary"}),
+		}, nil)
+		if err != nil {
+			t.Fatalf("fallback.New: %v", err)
+		}
+		mux := NewMuxWithExecutor(exec)
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload)).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		logs := logBuf.String()
+		if !strings.Contains(logs, `"error_code":"request_canceled"`) {
+			t.Errorf("expected request_canceled in log output: %s", logs)
+		}
+	})
+
+	t.Run("OBS-02 handler logs fallback_count and skipped_open_count", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+		br := &stubBreaker{allowFn: func(_ context.Context, name string) (breaker.Permit, error) {
+			if name == "p1-open" {
+				return breaker.Permit{Allowed: false, State: breaker.StateOpen}, nil
+			}
+			return breaker.Permit{Allowed: true, State: breaker.StateClosed}, nil
+		}}
+
+		exec, err := fallback.New(fallback.Config{AttemptTimeout: time.Second}, []provider.Provider{
+			provider.NewMock(provider.MockConfig{Name: "p1-open"}),
+			provider.NewMock(provider.MockConfig{Name: "p2-500", ErrorStatus: http.StatusInternalServerError}),
+			provider.NewMock(provider.MockConfig{Name: "p3-ok"}),
+		}, br)
+		if err != nil {
+			t.Fatalf("fallback.New: %v", err)
+		}
+		mux := NewMuxWithExecutor(exec)
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if got := rec.Header().Get("X-Gateway-Provider"); got != "p3-ok" {
+			t.Errorf("X-Gateway-Provider = %q, want p3-ok", got)
+		}
+		if got := rec.Header().Get("X-Gateway-Fallback-Count"); got != "2" {
+			t.Errorf("X-Gateway-Fallback-Count = %q, want 2", got)
+		}
+		logs := logBuf.String()
+		for _, want := range []string{`"request_id":`, `"provider":"p3-ok"`, `"model":"mock-model"`, `"status":200`, `"latency_ms":`, `"fallback_count":2`, `"skipped_open_count":1`} {
+			if !strings.Contains(logs, want) {
+				t.Errorf("log missing %s: %s", want, logs)
+			}
+		}
+	})
 }
+
+type stubBreaker struct {
+	allowFn func(ctx context.Context, provider string) (breaker.Permit, error)
+}
+
+func (s *stubBreaker) Allow(ctx context.Context, p string) (breaker.Permit, error) {
+	return s.allowFn(ctx, p)
+}
+func (s *stubBreaker) RecordSuccess(context.Context, string, string) error { return nil }
+func (s *stubBreaker) RecordFailure(context.Context, string, string) error { return nil }
+func (s *stubBreaker) ReleaseProbe(context.Context, string, string) error  { return nil }
 
 func assertErrorEnvelope(t *testing.T, rec *httptest.ResponseRecorder, wantType, wantCode string) {
 	t.Helper()
