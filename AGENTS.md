@@ -11,9 +11,11 @@ Instructions for AI coding agents working in **TokenGate** - a multi-tenant AI G
   - `app/backend/internal/handler/` - HTTP handlers and middleware.
   - `app/backend/internal/provider/` - Provider adapters and Mock Provider.
 - `app/frontend/` - Next.js dashboard and public Sandbox (planned, Phase 3).
-- `docs/specs/` - Feature specifications (Spec-Driven Development).
+- `docs/specs/` - Legacy feature specifications (001–002).
+- `.specs/` - Spec-Driven Development workspace managed by `tlc-spec-driven` (created lazily per feature).
 - `docs/adr/` - Architecture Decision Records.
-- `.agents/skills/` - Reusable workflows for repeated repository tasks.
+- `.agent/skills/tlc-spec-driven/` - Tech Leads Club SDD framework (`@tech-leads-club/agent-skills`).
+- `.agents/skills/` - Reusable repository workflows (`new-adr`, `open-pr`, legacy `new-spec`).
 - `.github/` - CI workflow and pull request template.
 
 ## Commands
@@ -40,7 +42,7 @@ go run ./cmd/gateway
 ## Development Workflow (SDD + PRs)
 
 1. **No direct commits to `main`.** Every change goes through a branch and a Pull Request.
-2. **Spec first for features.** Before implementing behavior, create a concise spec in `docs/specs/NNN-short-name.md` using `docs/specs/_template.md` (see `.agents/skills/new-spec/SKILL.md`).
+2. **Spec first for features (`tlc-spec-driven`).** Before implementing behavior, follow `.agent/skills/tlc-spec-driven/SKILL.md` (Specify → Design → Tasks → Execute, auto-sized by complexity, storing artifacts under `.specs/`). Existing specs `001`–`002` remain in `docs/specs/`.
 3. **ADR for architectural decisions.** Record non-trivial choices in `docs/adr/NNNN-short-name.md` using `docs/adr/_template.md` (see `.agents/skills/new-adr/SKILL.md`).
 4. **Minimal, idiomatic Go.** Prefer the standard library (`net/http`, `context`, `log/slog`, `testing`) over heavy frameworks. Avoid premature abstractions and unnecessary dependencies.
 5. **Test every non-trivial behavior.** Cover edge cases listed in the spec's acceptance criteria.
