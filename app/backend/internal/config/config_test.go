@@ -1,0 +1,154 @@
+package config
+
+import (
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+)
+
+func mapLookup(values map[string]string) func(string) (string, bool) {
+	return func(key string) (string, bool) {
+		v, ok := values[key]
+		return v, ok
+	}
+}
+
+func baseEnv() map[string]string {
+	return map[string]string{
+		"DATABASE_URL": "postgres://tokengate:tokengate@localhost:5432/tokengate?sslmode=disable",
+		"REDIS_URL":    "redis://localhost:6379/0",
+	}
+}
+
+func TestLoadFromDefaults(t *testing.T) {
+	cfg, err := LoadFrom(mapLookup(baseEnv()))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if cfg.Port != 8080 {
+		t.Errorf("Port = %d, want 8080", cfg.Port)
+	}
+	if cfg.LogLevel != slog.LevelInfo {
+		t.Errorf("LogLevel = %v, want %v", cfg.LogLevel, slog.LevelInfo)
+	}
+	if cfg.ShutdownTimeout != 10*time.Second {
+		t.Errorf("ShutdownTimeout = %v, want 10s", cfg.ShutdownTimeout)
+	}
+}
+
+func TestLoadFromCustomValues(t *testing.T) {
+	env := map[string]string{
+		"PORT":             "9090",
+		"LOG_LEVEL":        "DEBUG",
+		"SHUTDOWN_TIMEOUT": "25s",
+		"DATABASE_URL":     "postgresql://user:pass@db:5432/app",
+		"REDIS_URL":        "rediss://cache:6380/1",
+	}
+
+	cfg, err := LoadFrom(mapLookup(env))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if cfg.Port != 9090 {
+		t.Errorf("Port = %d, want 9090", cfg.Port)
+	}
+	if cfg.LogLevel != slog.LevelDebug {
+		t.Errorf("LogLevel = %v, want %v", cfg.LogLevel, slog.LevelDebug)
+	}
+	if cfg.ShutdownTimeout != 25*time.Second {
+		t.Errorf("ShutdownTimeout = %v, want 25s", cfg.ShutdownTimeout)
+	}
+	if cfg.DatabaseURL != env["DATABASE_URL"] {
+		t.Errorf("DatabaseURL = %q, want %q", cfg.DatabaseURL, env["DATABASE_URL"])
+	}
+	if cfg.RedisURL != env["REDIS_URL"] {
+		t.Errorf("RedisURL = %q, want %q", cfg.RedisURL, env["REDIS_URL"])
+	}
+}
+
+func TestLoadFromErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(map[string]string)
+		wantErr string
+	}{
+		{
+			name:    "missing DATABASE_URL",
+			mutate:  func(m map[string]string) { delete(m, "DATABASE_URL") },
+			wantErr: "DATABASE_URL",
+		},
+		{
+			name:    "blank DATABASE_URL",
+			mutate:  func(m map[string]string) { m["DATABASE_URL"] = "   " },
+			wantErr: "DATABASE_URL",
+		},
+		{
+			name:    "invalid DATABASE_URL scheme",
+			mutate:  func(m map[string]string) { m["DATABASE_URL"] = "mysql://localhost/db" },
+			wantErr: "DATABASE_URL",
+		},
+		{
+			name:    "missing REDIS_URL",
+			mutate:  func(m map[string]string) { delete(m, "REDIS_URL") },
+			wantErr: "REDIS_URL",
+		},
+		{
+			name:    "invalid REDIS_URL scheme",
+			mutate:  func(m map[string]string) { m["REDIS_URL"] = "http://localhost:6379" },
+			wantErr: "REDIS_URL",
+		},
+		{
+			name:    "non-numeric PORT",
+			mutate:  func(m map[string]string) { m["PORT"] = "abc" },
+			wantErr: "PORT",
+		},
+		{
+			name:    "zero PORT",
+			mutate:  func(m map[string]string) { m["PORT"] = "0" },
+			wantErr: "PORT",
+		},
+		{
+			name:    "PORT above max",
+			mutate:  func(m map[string]string) { m["PORT"] = "65536" },
+			wantErr: "PORT",
+		},
+		{
+			name:    "invalid LOG_LEVEL",
+			mutate:  func(m map[string]string) { m["LOG_LEVEL"] = "verbose" },
+			wantErr: "LOG_LEVEL",
+		},
+		{
+			name:    "invalid SHUTDOWN_TIMEOUT format",
+			mutate:  func(m map[string]string) { m["SHUTDOWN_TIMEOUT"] = "abc" },
+			wantErr: "SHUTDOWN_TIMEOUT",
+		},
+		{
+			name:    "zero SHUTDOWN_TIMEOUT",
+			mutate:  func(m map[string]string) { m["SHUTDOWN_TIMEOUT"] = "0s" },
+			wantErr: "SHUTDOWN_TIMEOUT",
+		},
+		{
+			name:    "negative SHUTDOWN_TIMEOUT",
+			mutate:  func(m map[string]string) { m["SHUTDOWN_TIMEOUT"] = "-5s" },
+			wantErr: "SHUTDOWN_TIMEOUT",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := baseEnv()
+			tc.mutate(env)
+
+			_, err := LoadFrom(mapLookup(env))
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("error = %q, want substring %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+}
