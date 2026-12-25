@@ -5,13 +5,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 )
 
 func TestHealthzGET(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
 
-	NewMux().ServeHTTP(rec, req)
+	NewMux(provider.NewMock(provider.MockConfig{})).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -33,7 +35,7 @@ func TestHealthzMethodNotAllowed(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/healthz", nil)
 	rec := httptest.NewRecorder()
 
-	NewMux().ServeHTTP(rec, req)
+	NewMux(provider.NewMock(provider.MockConfig{})).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusMethodNotAllowed)

@@ -1,0 +1,194 @@
+package handler
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
+)
+
+const (
+	maxRequestBodyBytes = 1 << 20 // 1 MiB
+	maxRequestIDLen     = 128
+	fallbackCountHeader = "0"
+)
+
+type errorEnvelope struct {
+	Error errorBody `json:"error"`
+}
+
+type errorBody struct {
+	Message string `json:"message"`
+	Type    string `json:"type"`
+	Code    string `json:"code"`
+}
+
+func handleChatCompletions(p provider.Provider) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		reqID := resolveRequestID(r.Header.Get("X-Request-Id"))
+		w.Header().Set("X-Request-Id", reqID)
+
+		req, err := decodeChatRequest(w, r)
+		if err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				writeError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "request body exceeds 1 MiB limit")
+				logChatRequest(reqID, "", "", http.StatusRequestEntityTooLarge, time.Since(start), provider.Usage{}, "invalid_request_error", "request_too_large")
+				return
+			}
+			writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_json", err.Error())
+			logChatRequest(reqID, "", "", http.StatusBadRequest, time.Since(start), provider.Usage{}, "invalid_request_error", "invalid_json")
+			return
+		}
+
+		if err := validateChatRequest(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())
+			logChatRequest(reqID, "", req.Model, http.StatusBadRequest, time.Since(start), provider.Usage{}, "invalid_request_error", "invalid_request")
+			return
+		}
+
+		providerName := p.Name()
+		w.Header().Set("X-Gateway-Provider", providerName)
+		w.Header().Set("X-Gateway-Model", req.Model)
+		w.Header().Set("X-Gateway-Fallback-Count", fallbackCountHeader)
+
+		resp, err := p.ChatCompletion(r.Context(), req)
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				logChatRequest(reqID, providerName, req.Model, 0, time.Since(start), provider.Usage{}, "client_closed", "request_canceled")
+				return
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				writeError(w, http.StatusGatewayTimeout, "timeout_error", "upstream_timeout", "upstream provider timed out")
+				logChatRequest(reqID, providerName, req.Model, http.StatusGatewayTimeout, time.Since(start), provider.Usage{}, "timeout_error", "upstream_timeout")
+				return
+			}
+			var provErr *provider.Error
+			if errors.As(err, &provErr) {
+				writeError(w, provErr.StatusCode, provErr.Type, provErr.Code, provErr.Message)
+				logChatRequest(reqID, providerName, req.Model, provErr.StatusCode, time.Since(start), provider.Usage{}, provErr.Type, provErr.Code)
+				return
+			}
+			writeError(w, http.StatusBadGateway, "server_error", "upstream_error", "upstream provider error")
+			logChatRequest(reqID, providerName, req.Model, http.StatusBadGateway, time.Since(start), provider.Usage{}, "server_error", "upstream_error")
+			return
+		}
+
+		writeJSON(w, http.StatusOK, resp)
+		logChatRequest(reqID, providerName, req.Model, http.StatusOK, time.Since(start), resp.Usage, "", "")
+	}
+}
+
+func decodeChatRequest(w http.ResponseWriter, r *http.Request) (provider.ChatRequest, error) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	dec := json.NewDecoder(r.Body)
+
+	var req provider.ChatRequest
+	if err := dec.Decode(&req); err != nil {
+		return provider.ChatRequest{}, err
+	}
+
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return provider.ChatRequest{}, err
+		}
+		return provider.ChatRequest{}, errors.New("request body must contain a single JSON object")
+	}
+
+	return req, nil
+}
+
+func validateChatRequest(req *provider.ChatRequest) error {
+	req.Model = strings.TrimSpace(req.Model)
+	if req.Model == "" {
+		return errors.New("model is required")
+	}
+	if req.Stream {
+		return errors.New("streaming is not supported yet")
+	}
+	if len(req.Messages) == 0 {
+		return errors.New("messages must contain at least one item")
+	}
+
+	for _, msg := range req.Messages {
+		switch msg.Role {
+		case "system", "user", "assistant":
+		default:
+			return errors.New("message role must be one of system, user, assistant")
+		}
+		if strings.TrimSpace(msg.Content) == "" {
+			return errors.New("message content must not be empty")
+		}
+	}
+
+	return nil
+}
+
+func resolveRequestID(raw string) string {
+	candidate := strings.TrimSpace(raw)
+	if len(candidate) > 0 && len(candidate) <= maxRequestIDLen && isSafeRequestID(candidate) {
+		return candidate
+	}
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func isSafeRequestID(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && !isDigit && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeError(w http.ResponseWriter, status int, errType, code, message string) {
+	writeJSON(w, status, errorEnvelope{
+		Error: errorBody{
+			Message: message,
+			Type:    errType,
+			Code:    code,
+		},
+	})
+}
+
+func logChatRequest(reqID, providerName, model string, status int, latency time.Duration, usage provider.Usage, errType, errCode string) {
+	attrs := []any{
+		"request_id", reqID,
+		"provider", providerName,
+		"model", model,
+		"status", status,
+		"latency_ms", latency.Milliseconds(),
+		"prompt_tokens", usage.PromptTokens,
+		"completion_tokens", usage.CompletionTokens,
+		"fallback_count", 0,
+	}
+	if errType != "" {
+		attrs = append(attrs, "error_type", errType, "error_code", errCode)
+	}
+	if status >= 500 {
+		slog.Default().Error("chat completion failed", attrs...)
+		return
+	}
+	slog.Default().Info("chat completion handled", attrs...)
+}

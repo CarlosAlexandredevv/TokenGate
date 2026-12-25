@@ -3,12 +3,15 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 )
 
 // NewMux wires all gateway HTTP routes using the standard library ServeMux.
-func NewMux() *http.ServeMux {
+func NewMux(p provider.Provider) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealth)
+	mux.HandleFunc("POST /v1/chat/completions", handleChatCompletions(p))
 	return mux
 }
 

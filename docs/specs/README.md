@@ -14,3 +14,4 @@ Every feature in **TokenGate** starts with a short, verifiable specification bef
 | ID | Title | Status |
 | --- | --- | --- |
 | [001](./001-local-config-and-health.md) | Local Infra, Config Loader, and Health Endpoint | Implemented |
+| [002](./002-mock-provider-and-chat-completions.md) | Mock Provider and POST /v1/chat/completions | Implemented |
