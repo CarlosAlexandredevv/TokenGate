@@ -72,6 +72,11 @@ func handleChatCompletions(exec *fallback.Executor) http.HandlerFunc {
 			w.Header().Set("X-Gateway-Model", req.Model)
 			w.Header().Set("X-Gateway-Fallback-Count", strconv.Itoa(fallbackCount))
 
+			if errors.Is(err, fallback.ErrAllProvidersUnavailable) {
+				writeError(w, http.StatusServiceUnavailable, "server_error", "all_providers_unavailable", "all upstream providers are unavailable")
+				logChatRequest(reqID, providerName, req.Model, http.StatusServiceUnavailable, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "server_error", "all_providers_unavailable")
+				return
+			}
 			if errors.Is(err, context.Canceled) {
 				logChatRequest(reqID, providerName, req.Model, 0, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "client_closed", "request_canceled")
 				return

@@ -331,6 +331,44 @@ func TestChatCompletionsFallbackHeaders(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("FB-06 handler returns 503 all_providers_unavailable when all targets are OPEN", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+		br := &stubBreaker{allowFn: func(context.Context, string) (breaker.Permit, error) {
+			return breaker.Permit{Allowed: false, State: breaker.StateOpen}, nil
+		}}
+
+		exec, err := fallback.New(fallback.Config{AttemptTimeout: time.Second}, []provider.Provider{
+			provider.NewMock(provider.MockConfig{Name: "p1"}),
+			provider.NewMock(provider.MockConfig{Name: "p2"}),
+		}, br)
+		if err != nil {
+			t.Fatalf("fallback.New: %v", err)
+		}
+		mux := NewMuxWithExecutor(exec)
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503; body=%s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("X-Gateway-Provider"); got != "" {
+			t.Errorf("X-Gateway-Provider = %q, want empty", got)
+		}
+		if got := rec.Header().Get("X-Gateway-Fallback-Count"); got != "2" {
+			t.Errorf("X-Gateway-Fallback-Count = %q, want 2", got)
+		}
+		assertErrorEnvelope(t, rec, "server_error", "all_providers_unavailable")
+		if logs := logBuf.String(); !strings.Contains(logs, `"skipped_open_count":2`) {
+			t.Errorf("log missing skipped_open_count:2: %s", logs)
+		}
+	})
 }
 
 type stubBreaker struct {

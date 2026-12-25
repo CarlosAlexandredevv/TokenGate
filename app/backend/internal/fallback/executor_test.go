@@ -308,4 +308,34 @@ func TestFallbackGuardsAndObservability(t *testing.T) {
 			t.Fatalf("unexpected metadata: %+v", res)
 		}
 	})
+
+	t.Run("FB-06 returns ErrAllProvidersUnavailable when every target is OPEN", func(t *testing.T) {
+		br := &fakeBreaker{
+			allowFn: func(context.Context, string) (breaker.Permit, error) {
+				return breaker.Permit{Allowed: false, State: breaker.StateOpen}, nil
+			},
+		}
+		p1 := &stubProvider{name: "p1", fn: func(context.Context, provider.ChatRequest) (provider.ChatResponse, error) {
+			t.Fatal("p1 must not be called while OPEN")
+			return provider.ChatResponse{}, nil
+		}}
+		p2 := &stubProvider{name: "p2", fn: func(context.Context, provider.ChatRequest) (provider.ChatResponse, error) {
+			t.Fatal("p2 must not be called while OPEN")
+			return provider.ChatResponse{}, nil
+		}}
+
+		exec, err := New(Config{AttemptTimeout: time.Second}, []provider.Provider{p1, p2}, br)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		_, err = exec.Execute(context.Background(), req)
+		if !errors.Is(err, ErrAllProvidersUnavailable) {
+			t.Fatalf("err = %v, want ErrAllProvidersUnavailable", err)
+		}
+		var attemptErr *AttemptError
+		if !errors.As(err, &attemptErr) || attemptErr.Provider != "" || attemptErr.FallbackCount != 2 || attemptErr.SkippedOpenCount != 2 {
+			t.Fatalf("attemptErr = %+v, want provider=\"\" fallback_count=2 skipped_open=2", attemptErr)
+		}
+	})
 }

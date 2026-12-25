@@ -13,7 +13,7 @@
   Where: `app/backend/internal/fallback/executor.go`, `app/backend/internal/fallback/executor_test.go`, `app/backend/internal/handler/chat.go`, `app/backend/internal/handler/chat_test.go`
 - [x] **S3** Redis-backed circuit breaker core (`go-redis/v9` + `miniredis/v2`), `cb:{provider}` hash, and atomic Lua state transitions (`CLOSED` -> `OPEN` -> `HALF-OPEN` -> `CLOSED` / `OPEN`) - CB-01, CB-02, CB-03, CB-06, CB-07, CB-08
   Where: `app/backend/go.mod`, `app/backend/go.sum`, `app/backend/internal/breaker/breaker.go`, `app/backend/internal/breaker/breaker_test.go`
-- [ ] **S4** Circuit breaker concurrency (`HALF-OPEN` single-probe lease), non-retryable probe release, fail-open on Redis error with `500ms` Allow cap, transition logging, and `503 all_providers_unavailable` handler path - CB-04, CB-05, CB-09, CB-10, FB-06
+- [x] **S4** Circuit breaker concurrency (`HALF-OPEN` single-probe lease), non-retryable probe release, fail-open on Redis error with `500ms` Allow cap, transition logging, and `503 all_providers_unavailable` handler path - CB-04, CB-05, CB-09, CB-10, FB-06
   Where: `app/backend/internal/breaker/breaker.go`, `app/backend/internal/breaker/breaker_test.go`, `app/backend/internal/fallback/executor.go`, `app/backend/internal/fallback/executor_test.go`, `app/backend/internal/handler/chat.go`, `app/backend/internal/handler/chat_test.go`
 - [ ] **S5** Fallback & circuit-breaker config parsing/validation (`FALLBACK_CHAIN`, `FALLBACK_TARGET_<NAME>_*`, `ATTEMPT_TIMEOUT`, `CB_*`), `cmd/gateway/main.go` wiring (Redis timeouts + dynamic `WriteTimeout`), and `.env.example` - FB-08
   Where: `app/backend/internal/config/config.go`, `app/backend/internal/config/config_test.go`, `app/backend/cmd/gateway/main.go`, `.env.example`

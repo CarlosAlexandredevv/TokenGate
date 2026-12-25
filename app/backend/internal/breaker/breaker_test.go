@@ -1,7 +1,12 @@
 package breaker
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -170,6 +175,157 @@ func TestRedisBreakerStateTransitions(t *testing.T) {
 		now = now.Add(29 * time.Second)
 		if permit, _ := br.Allow(ctx, "p1"); permit.Allowed {
 			t.Fatalf("expected OPEN denial during new cooldown, got %+v", permit)
+		}
+	})
+
+	t.Run("CB-04 release probe frees HALF-OPEN lease without tripping OPEN", func(t *testing.T) {
+		now := time.Unix(1700000000, 0)
+		br, _, rdb := newTestBreaker(t, Config{
+			FailureThreshold:  1,
+			Cooldown:          30 * time.Second,
+			HalfOpenMaxProbes: 1,
+			ProbeLease:        20 * time.Second,
+			Clock:             func() time.Time { return now },
+		})
+
+		_ = br.RecordFailure(ctx, "p1", "")
+		now = now.Add(31 * time.Second)
+		probe1, err := br.Allow(ctx, "p1")
+		if err != nil || !probe1.IsProbe {
+			t.Fatalf("Allow probe1: %+v err=%v", probe1, err)
+		}
+		if err := br.ReleaseProbe(ctx, "p1", probe1.Token); err != nil {
+			t.Fatalf("ReleaseProbe: %v", err)
+		}
+		if got := rdb.HGet(ctx, "cb:p1", "state").Val(); got != string(StateHalfOpen) {
+			t.Fatalf("state = %q, want half-open", got)
+		}
+		probe2, err := br.Allow(ctx, "p1")
+		if err != nil || !probe2.Allowed || !probe2.IsProbe || probe2.Token == probe1.Token {
+			t.Fatalf("probe2 = %+v err=%v, want new probe allowed", probe2, err)
+		}
+	})
+
+	t.Run("CB-05 concurrent requests in HALF-OPEN allow at most 1 probe", func(t *testing.T) {
+		now := time.Unix(1700000000, 0)
+		br, _, _ := newTestBreaker(t, Config{
+			FailureThreshold:  1,
+			Cooldown:          30 * time.Second,
+			HalfOpenMaxProbes: 1,
+			ProbeLease:        20 * time.Second,
+			Clock:             func() time.Time { return now },
+		})
+
+		_ = br.RecordFailure(ctx, "p1", "")
+		now = now.Add(31 * time.Second)
+
+		const callers = 20
+		var allowedCount atomic.Int32
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(callers)
+		for i := 0; i < callers; i++ {
+			go func() {
+				defer wg.Done()
+				<-start
+				permit, err := br.Allow(ctx, "p1")
+				if err == nil && permit.Allowed {
+					allowedCount.Add(1)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		if got := allowedCount.Load(); got != 1 {
+			t.Fatalf("allowed probes = %d, want exactly 1", got)
+		}
+
+		// After lease expiry, a stale crashed probe must not wedge HALF-OPEN forever.
+		now = now.Add(21 * time.Second)
+		permit, err := br.Allow(ctx, "p1")
+		if err != nil || !permit.Allowed || !permit.IsProbe {
+			t.Fatalf("after lease expiry: permit=%+v err=%v, want allowed probe", permit, err)
+		}
+	})
+
+	t.Run("CB-09 fails open and logs error when Redis is unreachable", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+
+		mr := miniredis.RunT(t)
+		addr := mr.Addr()
+		mr.Close()
+
+		rdb := redis.NewClient(&redis.Options{
+			Addr:         addr,
+			DialTimeout:  100 * time.Millisecond,
+			ReadTimeout:  100 * time.Millisecond,
+			WriteTimeout: 100 * time.Millisecond,
+			MaxRetries:   0,
+		})
+		t.Cleanup(func() { _ = rdb.Close() })
+
+		br, err := NewRedisBreaker(rdb, Config{
+			FailureThreshold:  1,
+			Cooldown:          30 * time.Second,
+			HalfOpenMaxProbes: 1,
+			ProbeLease:        20 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("NewRedisBreaker: %v", err)
+		}
+
+		permit, err := br.Allow(ctx, "down-redis-provider")
+		if err == nil {
+			t.Fatal("expected redis error, got nil")
+		}
+		if !permit.Allowed || !permit.FailOpen {
+			t.Fatalf("permit = %+v, want Allowed=true FailOpen=true", permit)
+		}
+		logs := logBuf.String()
+		for _, want := range []string{`"level":"ERROR"`, `"provider":"down-redis-provider"`, `"op":"allow"`} {
+			if !strings.Contains(logs, want) {
+				t.Errorf("log missing %s: %s", want, logs)
+			}
+		}
+	})
+
+	t.Run("CB-10 logs all state transitions with provider, from_state, and to_state", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+
+		now := time.Unix(1700000000, 0)
+		br, _, _ := newTestBreaker(t, Config{
+			FailureThreshold:  1,
+			Cooldown:          30 * time.Second,
+			HalfOpenMaxProbes: 1,
+			ProbeLease:        20 * time.Second,
+			Clock:             func() time.Time { return now },
+		})
+
+		_ = br.RecordFailure(ctx, "tr-prov", "")
+		now = now.Add(31 * time.Second)
+		probe1, _ := br.Allow(ctx, "tr-prov")
+		_ = br.RecordFailure(ctx, "tr-prov", probe1.Token)
+		now = now.Add(31 * time.Second)
+		probe2, _ := br.Allow(ctx, "tr-prov")
+		_ = br.RecordSuccess(ctx, "tr-prov", probe2.Token)
+
+		logs := logBuf.String()
+		for _, want := range []string{
+			`"provider":"tr-prov","from_state":"closed","to_state":"open"`,
+			`"provider":"tr-prov","from_state":"open","to_state":"half-open"`,
+			`"provider":"tr-prov","from_state":"half-open","to_state":"open"`,
+			`"provider":"tr-prov","from_state":"half-open","to_state":"closed"`,
+		} {
+			if !strings.Contains(logs, want) {
+				t.Errorf("log missing transition %s: %s", want, logs)
+			}
 		}
 	})
 
