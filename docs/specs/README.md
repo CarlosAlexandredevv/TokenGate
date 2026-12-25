@@ -17,4 +17,4 @@ Every feature in **TokenGate** starts with a short, verifiable specification bef
 | --- | --- | --- |
 | [001](./001-local-config-and-health.md) | Local Infra, Config Loader, and Health Endpoint | Implemented |
 | [002](./002-mock-provider-and-chat-completions.md) | Mock Provider and POST /v1/chat/completions | Implemented |
-| [003](./003-fallback-and-circuit-breaker/spec.md) | Fallback Chains and Redis-Backed Circuit Breaker | Approved (tasks pending) |
+| [003](./003-fallback-and-circuit-breaker/spec.md) | Fallback Chains and Redis-Backed Circuit Breaker | Implemented |

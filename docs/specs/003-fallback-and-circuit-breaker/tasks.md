@@ -21,5 +21,5 @@
 ## Handoff
 
 **Settled mid-build:** none
-**Dispatched:** none
+**Dispatched:** Verifier at `d6f185f80144f7086ffba5b5b473f2a38049105c` (returned: FAIL, 4 findings)
 **Walked:** none
