@@ -4,11 +4,13 @@ Instructions for AI coding agents working in **TokenGate** — a multi-tenant AI
 
 ## Repository Layout
 
-- `cmd/gateway/` — HTTP proxy entrypoint (`main.go`).
-- `cmd/worker/` — Async telemetry worker consuming Redis Streams (planned).
-- `internal/config/` — Environment and runtime configuration.
-- `internal/handler/` — HTTP handlers and middleware.
-- `internal/provider/` — Provider adapters and Mock Provider.
+- `backend/` — Go module (`go.mod`, `cmd/`, `internal/`).
+  - `backend/cmd/gateway/` — HTTP proxy entrypoint (`main.go`).
+  - `backend/cmd/worker/` — Async telemetry worker consuming Redis Streams (planned).
+  - `backend/internal/config/` — Environment and runtime configuration.
+  - `backend/internal/handler/` — HTTP handlers and middleware.
+  - `backend/internal/provider/` — Provider adapters and Mock Provider.
+- `frontend/` — Next.js dashboard and public Sandbox (planned, Phase 3).
 - `docs/specs/` — Feature specifications (Spec-Driven Development).
 - `docs/adr/` — Architecture Decision Records.
 - `.agents/skills/` — Reusable workflows for repeated repository tasks.
@@ -16,7 +18,7 @@ Instructions for AI coding agents working in **TokenGate** — a multi-tenant AI
 
 ## Commands
 
-Run from repository root:
+Run Go commands from `backend/`:
 
 ```bash
 # Format check (must produce no output)

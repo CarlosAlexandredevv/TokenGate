@@ -6,7 +6,7 @@ description: Use when the user asks to verify changes, commit on a branch, push,
 # Open a Pull Request
 
 1. Ensure you are on a feature/docs/chore branch, never `main`.
-2. Run local verification:
+2. Run local verification inside `backend/`:
    - `gofmt -l .` (must be empty)
    - `go vet ./...`
    - `go test -race ./...`
