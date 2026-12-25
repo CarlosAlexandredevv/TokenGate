@@ -4,14 +4,24 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 )
 
-// NewMux wires all gateway HTTP routes using the standard library ServeMux.
+// NewMux wires all gateway HTTP routes using a single provider with no circuit breaker.
 func NewMux(p provider.Provider) *http.ServeMux {
+	exec, err := fallback.New(fallback.Config{AttemptTimeout: fallback.DefaultAttemptTimeout}, []provider.Provider{p}, nil)
+	if err != nil {
+		panic(err)
+	}
+	return NewMuxWithExecutor(exec)
+}
+
+// NewMuxWithExecutor wires all gateway HTTP routes using the provided fallback executor.
+func NewMuxWithExecutor(exec *fallback.Executor) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealth)
-	mux.HandleFunc("POST /v1/chat/completions", handleChatCompletions(p))
+	mux.HandleFunc("POST /v1/chat/completions", handleChatCompletions(exec))
 	return mux
 }
 

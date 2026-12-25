@@ -36,7 +36,7 @@ changes not yet staged and new files not yet added, against HEAD. A test is neve
 Outside a git repository the diff checks do not run.
 
 After a passing message it prints what still follows the build of each feature under
-`<root>/.specs/features/` that has checks and no verification.md: a command's output reaches the
+`<root>/docs/specs/` that has checks and no verification.md: a command's output reaches the
 agent after a compaction, where a rule it read hours earlier may not.
 
 Usage:
@@ -179,7 +179,7 @@ def check_tests(root, message, staged=False):
     allowed = set(DELETED_OK_RE.findall(message))
     removed_asserts = added_asserts = 0
     for path, (st, added, removed) in sorted(files.items()):
-        if path.startswith(".specs/"):
+        if path.startswith("docs/specs/"):
             continue
         test = bool(TEST_PATH_RE.search(path))
         if test and st == "D" and path not in allowed:
@@ -209,7 +209,7 @@ def has_checks(path):
 
 def unverified(root):
     """Features with a `## Checks` section and no verification.md: their verification is owed."""
-    base = os.path.join(root, ".specs", "features")
+    base = os.path.join(root, "docs", "specs")
     if not os.path.isdir(base):
         return []
     return [name for name in sorted(os.listdir(base))
@@ -222,7 +222,7 @@ def main(argv=None):
     p.add_argument("msgfile", nargs="?", default=None,
                    help="a commit message file (as git passes to commit-msg), or the message itself")
     p.add_argument("--message", default=None, help="the commit message as a string")
-    p.add_argument("--root", default=".", help="project root that contains .specs/ (default: current dir)")
+    p.add_argument("--root", default=".", help="project root that contains docs/specs/ (default: current dir)")
     args = p.parse_args(argv)
 
     message = read_message(args)

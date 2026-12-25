@@ -4,9 +4,11 @@ Every feature in **TokenGate** starts with a short, verifiable specification bef
 
 ## Naming & Lifecycle
 
-- File format: `docs/specs/NNN-short-name.md` (zero-padded 3-digit sequence, e.g., `001-local-config.md`).
-- Start from [`_template.md`](./_template.md).
-- Keep specs focused on **one PR-sized slice**: contract, invariants, edge cases, and acceptance criteria.
+- Single source of truth: **`docs/specs/`** (alongside `docs/adr/` for Architecture Decision Records).
+- Feature format (from `003` onward, managed by `tlc-spec-driven`): `docs/specs/NNN-short-name/` containing `spec.md` and, when complexity warrants, `design.md`, `review.md`, `tasks.md`, `proofs.md`, `verification.md`.
+- Legacy specs `001`–`002` remain as single files (`docs/specs/NNN-short-name.md`).
+- Shared project spec state lives in [`STATE.md`](./STATE.md) (`## Decisions` and `## Testing`).
+- Keep specs focused on **one PR-sized feature**: contract, invariants, edge cases, and testable acceptance criteria.
 - Status values: `Draft` -> `Approved` -> `Implemented` (or `Superseded`).
 
 ## Index
@@ -15,3 +17,4 @@ Every feature in **TokenGate** starts with a short, verifiable specification bef
 | --- | --- | --- |
 | [001](./001-local-config-and-health.md) | Local Infra, Config Loader, and Health Endpoint | Implemented |
 | [002](./002-mock-provider-and-chat-completions.md) | Mock Provider and POST /v1/chat/completions | Implemented |
+| [003](./003-fallback-and-circuit-breaker/spec.md) | Fallback Chains and Redis-Backed Circuit Breaker | Implemented |

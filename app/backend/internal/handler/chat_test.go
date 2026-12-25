@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/breaker"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 )
 
@@ -200,6 +202,208 @@ func TestChatCompletionsProviderErrorsAndTimeout(t *testing.T) {
 		assertErrorEnvelope(t, rec, "timeout_error", "upstream_timeout")
 	})
 }
+
+func TestChatCompletionsFallbackHeaders(t *testing.T) {
+	payload := `{"model":"mock-model","messages":[{"role":"user","content":"hi"}]}`
+
+	t.Run("FB-02 handler returns responding fallback provider and count", func(t *testing.T) {
+		exec, err := fallback.New(fallback.Config{AttemptTimeout: time.Second}, []provider.Provider{
+			provider.NewMock(provider.MockConfig{Name: "primary", ErrorStatus: http.StatusInternalServerError}),
+			provider.NewMock(provider.MockConfig{Name: "secondary", ResponseText: "hello-fallback"}),
+		}, nil)
+		if err != nil {
+			t.Fatalf("fallback.New: %v", err)
+		}
+		mux := NewMuxWithExecutor(exec)
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("X-Gateway-Provider"); got != "secondary" {
+			t.Errorf("X-Gateway-Provider = %q, want secondary", got)
+		}
+		if got := rec.Header().Get("X-Gateway-Model"); got != "mock-model" {
+			t.Errorf("X-Gateway-Model = %q, want mock-model", got)
+		}
+		if got := rec.Header().Get("X-Gateway-Fallback-Count"); got != "1" {
+			t.Errorf("X-Gateway-Fallback-Count = %q, want 1", got)
+		}
+	})
+
+	t.Run("FB-07 handler returns last upstream error when all attempts fail", func(t *testing.T) {
+		exec, err := fallback.New(fallback.Config{AttemptTimeout: time.Second}, []provider.Provider{
+			provider.NewMock(provider.MockConfig{Name: "primary", ErrorStatus: http.StatusTooManyRequests}),
+			provider.NewMock(provider.MockConfig{Name: "secondary", ErrorStatus: http.StatusBadGateway}),
+		}, nil)
+		if err != nil {
+			t.Fatalf("fallback.New: %v", err)
+		}
+		mux := NewMuxWithExecutor(exec)
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502; body=%s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("X-Gateway-Provider"); got != "secondary" {
+			t.Errorf("X-Gateway-Provider = %q, want secondary", got)
+		}
+		if got := rec.Header().Get("X-Gateway-Fallback-Count"); got != "1" {
+			t.Errorf("X-Gateway-Fallback-Count = %q, want 1", got)
+		}
+		assertErrorEnvelope(t, rec, "server_error", "provider_error")
+	})
+
+	t.Run("FB-05 handler logs request_canceled without fallback", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		exec, err := fallback.New(fallback.Config{AttemptTimeout: time.Second}, []provider.Provider{
+			provider.NewMock(provider.MockConfig{Name: "primary"}),
+			provider.NewMock(provider.MockConfig{Name: "secondary"}),
+		}, nil)
+		if err != nil {
+			t.Fatalf("fallback.New: %v", err)
+		}
+		mux := NewMuxWithExecutor(exec)
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload)).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		logs := logBuf.String()
+		if !strings.Contains(logs, `"error_code":"request_canceled"`) {
+			t.Errorf("expected request_canceled in log output: %s", logs)
+		}
+	})
+
+	t.Run("OBS-02 handler logs fallback_count and skipped_open_count", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+		br := &stubBreaker{allowFn: func(_ context.Context, name string) (breaker.Permit, error) {
+			if name == "p1-open" {
+				return breaker.Permit{Allowed: false, State: breaker.StateOpen}, nil
+			}
+			return breaker.Permit{Allowed: true, State: breaker.StateClosed}, nil
+		}}
+
+		exec, err := fallback.New(fallback.Config{AttemptTimeout: time.Second}, []provider.Provider{
+			provider.NewMock(provider.MockConfig{Name: "p1-open"}),
+			provider.NewMock(provider.MockConfig{Name: "p2-500", ErrorStatus: http.StatusInternalServerError}),
+			provider.NewMock(provider.MockConfig{Name: "p3-ok"}),
+		}, br)
+		if err != nil {
+			t.Fatalf("fallback.New: %v", err)
+		}
+		mux := NewMuxWithExecutor(exec)
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if got := rec.Header().Get("X-Gateway-Provider"); got != "p3-ok" {
+			t.Errorf("X-Gateway-Provider = %q, want p3-ok", got)
+		}
+		if got := rec.Header().Get("X-Gateway-Fallback-Count"); got != "2" {
+			t.Errorf("X-Gateway-Fallback-Count = %q, want 2", got)
+		}
+		logs := logBuf.String()
+		for _, want := range []string{`"request_id":`, `"provider":"p3-ok"`, `"model":"mock-model"`, `"status":200`, `"latency_ms":`, `"fallback_count":2`, `"skipped_open_count":1`} {
+			if !strings.Contains(logs, want) {
+				t.Errorf("log missing %s: %s", want, logs)
+			}
+		}
+	})
+
+	t.Run("FB-06 handler returns 503 all_providers_unavailable when all targets are OPEN", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+		br := &stubBreaker{allowFn: func(context.Context, string) (breaker.Permit, error) {
+			return breaker.Permit{Allowed: false, State: breaker.StateOpen}, nil
+		}}
+
+		exec, err := fallback.New(fallback.Config{AttemptTimeout: time.Second}, []provider.Provider{
+			provider.NewMock(provider.MockConfig{Name: "p1"}),
+			provider.NewMock(provider.MockConfig{Name: "p2"}),
+		}, br)
+		if err != nil {
+			t.Fatalf("fallback.New: %v", err)
+		}
+		mux := NewMuxWithExecutor(exec)
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503; body=%s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("X-Gateway-Provider"); got != "" {
+			t.Errorf("X-Gateway-Provider = %q, want empty", got)
+		}
+		if got := rec.Header().Get("X-Gateway-Fallback-Count"); got != "2" {
+			t.Errorf("X-Gateway-Fallback-Count = %q, want 2", got)
+		}
+		assertErrorEnvelope(t, rec, "server_error", "all_providers_unavailable")
+		if logs := logBuf.String(); !strings.Contains(logs, `"skipped_open_count":2`) {
+			t.Errorf("log missing skipped_open_count:2: %s", logs)
+		}
+	})
+
+	t.Run("FB-07 upstream context.Canceled while client active returns 502 not empty 200", func(t *testing.T) {
+		mux := NewMux(errProvider{name: "p1", err: context.Canceled})
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502; body=%s", rec.Code, rec.Body.String())
+		}
+		assertErrorEnvelope(t, rec, "server_error", "upstream_error")
+	})
+}
+
+type errProvider struct {
+	name string
+	err  error
+}
+
+func (e errProvider) Name() string { return e.name }
+func (e errProvider) ChatCompletion(context.Context, provider.ChatRequest) (provider.ChatResponse, error) {
+	return provider.ChatResponse{}, e.err
+}
+
+type stubBreaker struct {
+	allowFn func(ctx context.Context, provider string) (breaker.Permit, error)
+}
+
+func (s *stubBreaker) Allow(ctx context.Context, p string) (breaker.Permit, error) {
+	return s.allowFn(ctx, p)
+}
+func (s *stubBreaker) RecordSuccess(context.Context, string, string) error { return nil }
+func (s *stubBreaker) RecordFailure(context.Context, string, string) error { return nil }
+func (s *stubBreaker) ReleaseProbe(context.Context, string, string) error  { return nil }
 
 func assertErrorEnvelope(t *testing.T, rec *httptest.ResponseRecorder, wantType, wantCode string) {
 	t.Helper()

@@ -239,3 +239,111 @@ func TestLoadFromErrorsRedactURLCredentials(t *testing.T) {
 		})
 	}
 }
+
+func TestFallbackAndBreakerConfig(t *testing.T) {
+	t.Run("FB-08 loads defaults and custom per-target overrides", func(t *testing.T) {
+		def, err := LoadFrom(mapLookup(baseEnv()))
+		if err != nil {
+			t.Fatalf("LoadFrom defaults: %v", err)
+		}
+		if len(def.FallbackChain) != 1 || def.FallbackChain[0] != "mock" {
+			t.Errorf("FallbackChain = %v, want [mock]", def.FallbackChain)
+		}
+		if def.AttemptTimeout != 10*time.Second || def.CBFailureThreshold != 5 || def.CBCooldown != 30*time.Second || def.CBHalfOpenMaxProbes != 1 || def.CBProbeLease != 20*time.Second {
+			t.Errorf("unexpected defaults: %+v", def)
+		}
+
+		env := baseEnv()
+		env["FALLBACK_CHAIN"] = "mock-primary, mock-secondary"
+		env["ATTEMPT_TIMEOUT"] = "4s"
+		env["CB_FAILURE_THRESHOLD"] = "3"
+		env["CB_COOLDOWN"] = "15s"
+		env["CB_HALF_OPEN_MAX_PROBES"] = "1"
+		env["CB_PROBE_LEASE"] = "12s"
+		env["FALLBACK_TARGET_MOCK_PRIMARY_ERROR_STATUS"] = "500"
+		env["FALLBACK_TARGET_MOCK_PRIMARY_LATENCY"] = "25ms"
+		env["FALLBACK_TARGET_MOCK_SECONDARY_RESPONSE_TEXT"] = "backup ok"
+
+		cfg, err := LoadFrom(mapLookup(env))
+		if err != nil {
+			t.Fatalf("LoadFrom custom: %v", err)
+		}
+		if len(cfg.FallbackChain) != 2 || cfg.FallbackChain[0] != "mock-primary" || cfg.FallbackChain[1] != "mock-secondary" {
+			t.Fatalf("FallbackChain = %v, want [mock-primary mock-secondary]", cfg.FallbackChain)
+		}
+		p := cfg.MockTargets["mock-primary"]
+		if p.ErrorStatus != 500 || p.Latency != 25*time.Millisecond {
+			t.Errorf("mock-primary target = %+v, want status=500 latency=25ms", p)
+		}
+		s := cfg.MockTargets["mock-secondary"]
+		if s.ResponseText != "backup ok" {
+			t.Errorf("mock-secondary target = %+v, want responseText=backup ok", s)
+		}
+	})
+
+	t.Run("FB-08 rejects invalid fallback and circuit breaker configuration", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			mutate  func(map[string]string)
+			wantErr string
+		}{
+			{
+				name:    "empty chain segment",
+				mutate:  func(m map[string]string) { m["FALLBACK_CHAIN"] = "mock-a," },
+				wantErr: "FALLBACK_CHAIN",
+			},
+			{
+				name:    "invalid target characters",
+				mutate:  func(m map[string]string) { m["FALLBACK_CHAIN"] = "mock a" },
+				wantErr: "FALLBACK_CHAIN",
+			},
+			{
+				name:    "duplicate target name",
+				mutate:  func(m map[string]string) { m["FALLBACK_CHAIN"] = "mock-a,mock-a" },
+				wantErr: "FALLBACK_CHAIN",
+			},
+			{
+				name:    "zero attempt timeout",
+				mutate:  func(m map[string]string) { m["ATTEMPT_TIMEOUT"] = "0s" },
+				wantErr: "ATTEMPT_TIMEOUT",
+			},
+			{
+				name:    "zero failure threshold",
+				mutate:  func(m map[string]string) { m["CB_FAILURE_THRESHOLD"] = "0" },
+				wantErr: "CB_FAILURE_THRESHOLD",
+			},
+			{
+				name:    "zero cooldown",
+				mutate:  func(m map[string]string) { m["CB_COOLDOWN"] = "0s" },
+				wantErr: "CB_COOLDOWN",
+			},
+			{
+				name:    "half-open max probes not 1",
+				mutate:  func(m map[string]string) { m["CB_HALF_OPEN_MAX_PROBES"] = "2" },
+				wantErr: "CB_HALF_OPEN_MAX_PROBES",
+			},
+			{
+				name: "probe lease not greater than attempt timeout",
+				mutate: func(m map[string]string) {
+					m["ATTEMPT_TIMEOUT"] = "10s"
+					m["CB_PROBE_LEASE"] = "10s"
+				},
+				wantErr: "CB_PROBE_LEASE",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				env := baseEnv()
+				tc.mutate(env)
+				_, err := LoadFrom(mapLookup(env))
+				if err == nil {
+					t.Fatalf("expected error containing %q, got nil", tc.wantErr)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("error = %q, want substring %q", err.Error(), tc.wantErr)
+				}
+			})
+		}
+	})
+}

@@ -223,7 +223,7 @@ def with_binding_bare(s):
 
 
 # The capture sits in the feature folder, where the scaffold always writes it.
-CAPTURE = ".specs/features/billing/captures/billing--card-form.png"
+CAPTURE = "docs/specs/billing/captures/billing--card-form.png"
 DIFFERENCES = (
     "## Differences from the source\n\n| Source shows | Product shows | Confirmed |\n| --- | --- | --- |\n"
     "| Update card | Atualizar cartão | y - AD-002 |\n"
@@ -383,7 +383,7 @@ MULTI_CASES = [
                                   with_binding(s), flags=re.S)},
      1, "has no rows"),
     ("validate_plan", "a capture a criterion cites that does not exist",
-     {"plan.md": with_diff(f"`{CAPTURE}`", "`.specs/features/billing/captures/nope.png`")},
+     {"plan.md": with_diff(f"`{CAPTURE}`", "`docs/specs/billing/captures/nope.png`")},
      1, "does not exist"),
     ("validate_plan", "a design-file link where an exported capture belongs",
      {"plan.md": with_diff(f"`{CAPTURE}`", "`https://design.example.com/file/abc?node-id=12-34`")},
@@ -460,7 +460,7 @@ NEGATIVE_CONTROLS = [
 
 def scaffold():
     root = tempfile.mkdtemp(prefix="tlc-selftest-")
-    fdir = os.path.join(root, ".specs", "features", FEATURE)
+    fdir = os.path.join(root, "docs", "specs", FEATURE)
     os.makedirs(fdir)
     for name in ("plan.md", "checks.md", "verification.md", "proofs.md"):
         if os.path.isfile(os.path.join(FIXTURES, name)):
@@ -468,7 +468,7 @@ def scaffold():
     # A capture the binding cases cite; the gates check that it exists, never its format.
     os.makedirs(os.path.join(fdir, "captures"))
     open(os.path.join(fdir, "captures", "billing--card-form.png"), "wb").close()
-    with open(os.path.join(root, ".specs", "STATE.md"), "w", encoding="utf-8") as f:
+    with open(os.path.join(root, "docs", "specs", "STATE.md"), "w", encoding="utf-8") as f:
         f.write(STATE)
     return root
 
@@ -551,7 +551,7 @@ def run_tooling():
     # A passing commit names what follows the build of a feature whose verification is still owed.
     root = tempfile.mkdtemp(prefix="commit-")
     try:
-        fdir = os.path.join(root, ".specs", "features", FEATURE)
+        fdir = os.path.join(root, "docs", "specs", FEATURE)
         os.makedirs(fdir)
         write_artifact(os.path.join(fdir, "tasks.md"), "# Billing Tasks\n\n## Checks\n")
         for desc, verified, want in [
@@ -648,7 +648,7 @@ def run_tooling():
     if shipped("validate_verification"):
         def spec_driven_layout():
             root = scaffold()
-            fdir = os.path.join(root, ".specs", "features", FEATURE)
+            fdir = os.path.join(root, "docs", "specs", FEATURE)
             for old, new in (("checks.md", "tasks.md"), ("plan.md", "spec.md")):
                 text = read_artifact(os.path.join(fdir, old))
                 os.remove(os.path.join(fdir, old))
@@ -718,7 +718,7 @@ def run_tooling():
             ("review: no Reviewed line when a capture binds passes", "", "", [], 0, "0 error"),
         ]:
             root = tempfile.mkdtemp(prefix="tasks-")
-            fdir = os.path.join(root, ".specs", "features", FEATURE)
+            fdir = os.path.join(root, "docs", "specs", FEATURE)
             os.makedirs(fdir)
             tasks_md = TASKS.replace("{approval}", tasks)
             if "no Run line" in desc:
@@ -807,9 +807,9 @@ def run_tooling():
                 break
         else:
             for artifact in ("lessons.json", "LESSONS.md"):
-                if not os.path.isfile(os.path.join(root, ".specs", artifact)):
+                if not os.path.isfile(os.path.join(root, "docs", "specs", artifact)):
                     ok = False
-                    print(f"  BROKEN  lessons.py: round-trip wrote no .specs/{artifact}")
+                    print(f"  BROKEN  lessons.py: round-trip wrote no docs/specs/{artifact}")
                     break
             else:
                 print("  ok      lessons.py: init - add - status round-trip writes both artifacts")
@@ -824,11 +824,11 @@ def run_tooling():
             "id": "L-001", "key": "surviving_mutant::" + text, "text": text, "signal": "surviving_mutant",
             "scope": "", "status": "candidate", "features": ["older"], "recurrence": 1, "harmful": 0,
             "evidence": ["app/billing/x.rb:31"], "created": "2026-10-01", "last_seen": "2099-01-01"}]}
-        os.makedirs(os.path.join(root, ".specs"))
-        write_artifact(os.path.join(root, ".specs", "lessons.json"), json.dumps(old))
+        os.makedirs(os.path.join(root, "docs", "specs"))
+        write_artifact(os.path.join(root, "docs", "specs", "lessons.json"), json.dumps(old))
         code, out = run_script("lessons.py", "--root", root, "add", "--feature", FEATURE, "--signal", "weak_test",
                                "--source", "app/billing/x.rb:31", "--text", text)
-        stored = read_artifact(os.path.join(root, ".specs", "lessons.json"))
+        stored = read_artifact(os.path.join(root, "docs", "specs", "lessons.json"))
         if code == 0 and "UPDATED L-001" in out and "surviving_mutant" not in stored:
             print("  ok      lessons.py: a surviving_mutant lesson loads as weak_test and recurs")
         else:
@@ -919,7 +919,7 @@ def run_proof_reuse():
     import shutil
     repo = tempfile.mkdtemp(prefix="reuse-")
     root = os.path.join(repo, "packages", "api")
-    fdir = os.path.join(root, ".specs", "features", FEATURE)
+    fdir = os.path.join(root, "docs", "specs", FEATURE)
     os.makedirs(fdir)
     os.makedirs(os.path.join(root, "src"))
     os.makedirs(os.path.join(repo, "web"))
@@ -968,7 +968,7 @@ def run_verifier_history():
     `**Proofs**` commit, and is warned about; fixes that keep the Verifier's line are not."""
     import shutil
     root = tempfile.mkdtemp(prefix="verifiers-")
-    fdir = os.path.join(root, ".specs", "features", FEATURE)
+    fdir = os.path.join(root, "docs", "specs", FEATURE)
     os.makedirs(fdir)
     git = lambda *a: subprocess.run(["git", *a], cwd=root, capture_output=True, text=True)
     git("init", "-q"); git("config", "user.email", "t@t"); git("config", "user.name", "t")
@@ -1000,7 +1000,7 @@ def run_verifier_history():
 def run_spec_tooling():
     """validate_spec.py: replies quoted with what carries them, and no Confirmed n row left unasked."""
     root = tempfile.mkdtemp(prefix="spec-")
-    fdir = os.path.join(root, ".specs", "features", FEATURE)
+    fdir = os.path.join(root, "docs", "specs", FEATURE)
     os.makedirs(fdir)
     quoted = '- Q1 replayed delivery: "Suspend once; a replay changes nothing." - criteria BILL-01'
     approved = '**Approved**: 2026-01-02 - user: "ok"\n'
@@ -1087,7 +1087,7 @@ def run_proofs_tooling():
     group runs once, each check reads its line from the group's output, and a line that is not
     there is never a pass."""
     root = tempfile.mkdtemp(prefix="proofs-")
-    fdir = os.path.join(root, ".specs", "features", FEATURE)
+    fdir = os.path.join(root, "docs", "specs", FEATURE)
     os.makedirs(fdir)
     write_artifact(os.path.join(root, "runner.py"), RUNNER)
     r = '"' + sys.executable.replace("\\", "/") + '" runner.py'
@@ -1241,7 +1241,7 @@ def main(argv=None):
         if not shipped(validator):
             continue
         root = scaffold()
-        path = os.path.join(root, ".specs", "features", FEATURE, artifact)
+        path = os.path.join(root, "docs", "specs", FEATURE, artifact)
         with open(path, encoding="utf-8") as f:
             original = f.read()
         mutated = mutate(original)
@@ -1270,7 +1270,7 @@ def main(argv=None):
         root = scaffold()
         applied = True
         for artifact, edit in edits.items():
-            path = os.path.join(root, ".specs", "features", FEATURE, artifact)
+            path = os.path.join(root, "docs", "specs", FEATURE, artifact)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             original = read_artifact(path)
             mutated = edit(original)
@@ -1304,7 +1304,7 @@ def main(argv=None):
             continue
         root = scaffold()
         for artifact, edit in edits.items():
-            path = os.path.join(root, ".specs", "features", FEATURE, artifact)
+            path = os.path.join(root, "docs", "specs", FEATURE, artifact)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             original = read_artifact(path)
             mutated = edit(original)

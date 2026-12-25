@@ -11,9 +11,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/breaker"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/config"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/handler"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
+	"github.com/redis/go-redis/v9"
 )
 
 func main() {
@@ -34,18 +37,53 @@ func run() error {
 	}))
 	slog.SetDefault(logger)
 
-	mockProvider := provider.NewMock(provider.MockConfig{
-		Latency:      cfg.MockLatency,
-		ErrorStatus:  cfg.MockErrorStatus,
-		ResponseText: cfg.MockResponseText,
+	redisOpts, err := redis.ParseURL(cfg.RedisURL)
+	if err != nil {
+		return errors.New("invalid REDIS_URL format")
+	}
+	redisOpts.DialTimeout = 1 * time.Second
+	redisOpts.ReadTimeout = 500 * time.Millisecond
+	redisOpts.WriteTimeout = 500 * time.Millisecond
+	redisOpts.MaxRetries = 0
+	rdb := redis.NewClient(redisOpts)
+	defer func() { _ = rdb.Close() }()
+
+	br, err := breaker.NewRedisBreaker(rdb, breaker.Config{
+		FailureThreshold:  cfg.CBFailureThreshold,
+		Cooldown:          cfg.CBCooldown,
+		HalfOpenMaxProbes: cfg.CBHalfOpenMaxProbes,
+		ProbeLease:        cfg.CBProbeLease,
 	})
+	if err != nil {
+		return err
+	}
+
+	providers := make([]provider.Provider, 0, len(cfg.FallbackChain))
+	for _, name := range cfg.FallbackChain {
+		target := cfg.MockTargets[name]
+		providers = append(providers, provider.NewMock(provider.MockConfig{
+			Name:         name,
+			Latency:      target.Latency,
+			ErrorStatus:  target.ErrorStatus,
+			ResponseText: target.ResponseText,
+		}))
+	}
+
+	exec, err := fallback.New(fallback.Config{
+		AttemptTimeout: cfg.AttemptTimeout,
+	}, providers, br)
+	if err != nil {
+		return err
+	}
+
+	writeTimeout := max(15*time.Second, cfg.AttemptTimeout*time.Duration(len(cfg.FallbackChain))+5*time.Second)
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
-		Handler:           handler.NewMux(mockProvider),
+		Handler:           handler.NewMuxWithExecutor(exec),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      15 * time.Second,
+		WriteTimeout:      writeTimeout,
 		IdleTimeout:       60 * time.Second,
 	}
 

@@ -1,6 +1,6 @@
 # Memory Layer
 
-**File:** `.specs/STATE.md`
+**File:** `docs/specs/STATE.md`
 
 A single file with section-scoped parts: `## Decisions`, `## Testing` (how the repo tests, written once by the first feature that needs it - see [tasks.md](tasks.md)) and `## Handoff`. Each section has its own lifecycle; writes are always targeted - never whole-file overwrites.
 
@@ -50,7 +50,7 @@ Written only when the user pauses or a session ends on purpose. A compaction giv
 ```markdown
 ## Handoff
 
-- **Feature**: [feature name / .specs path]
+- **Feature**: [feature name / docs/specs path]
 - **Phase / Slice**: [e.g., Execute / S2 - the void path]
 - **Completed**: [comma-separated task IDs or "none"]
 - **In-progress** (file:line): [e.g., `src/billing/subscription.service.ts:88` - mid-write]
@@ -114,7 +114,7 @@ Both are silent data loss. The section-scoped write rule is the single correctne
 
 ### Pause
 
-1. Locate the `## Handoff` section in `.specs/STATE.md`.
+1. Locate the `## Handoff` section in `docs/specs/STATE.md`.
 2. Replace its body (everything between `## Handoff` and the next `##` or EOF) with the current snapshot.
 3. Do NOT modify anything above or before `## Handoff`.
 4. Commit or stash outstanding changes as appropriate.
@@ -124,7 +124,7 @@ Both are silent data loss. The section-scoped write rule is the single correctne
 A compaction is a resume: the summary keeps the task and drops the rules.
 
 1. Re-read `SKILL.md`, then the reference for the phase the files show (table below).
-2. Read `.specs/STATE.md` - both sections - and re-confirm active decisions: nothing superseded since?
+2. Read `docs/specs/STATE.md` - both sections - and re-confirm active decisions: nothing superseded since?
 3. Read the feature's files. The `STATE.md` `## Handoff`, when present, is a **hypothesis**, not ground truth.
 4. **Reconcile with git before editing anything:**
    - Current branch vs Handoff `Branch`
@@ -158,4 +158,4 @@ A compaction is a resume: the summary keeps the task and drops the rules.
 
 - Numbers are sequential, project-scoped, and permanent - never reused.
 - The counter starts at `AD-001`. Check existing entries before assigning the next number.
-- If `.specs/STATE.md` does not exist, the first decision is `AD-001`.
+- If `docs/specs/STATE.md` does not exist, the first decision is `AD-001`.
