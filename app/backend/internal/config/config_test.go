@@ -198,3 +198,44 @@ func TestLoadFromErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadFromErrorsRedactURLCredentials(t *testing.T) {
+	tests := []struct {
+		name   string
+		key    string
+		value  string
+		secret string
+	}{
+		{
+			name:   "DATABASE_URL invalid scheme",
+			key:    "DATABASE_URL",
+			value:  "mysql://admin:TOPSECRET123@db.internal:3306/prod",
+			secret: "TOPSECRET123",
+		},
+		{
+			name:   "REDIS_URL invalid scheme",
+			key:    "REDIS_URL",
+			value:  "http://:REDISSECRET@cache:6379/0",
+			secret: "REDISSECRET",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := baseEnv()
+			env[tc.key] = tc.value
+
+			_, err := LoadFrom(mapLookup(env))
+			if err == nil {
+				t.Fatalf("expected error for invalid %s, got nil", tc.key)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, tc.key) {
+				t.Errorf("error = %q, want substring %q", msg, tc.key)
+			}
+			if strings.Contains(msg, tc.secret) || strings.Contains(msg, tc.value) {
+				t.Errorf("error leaked credentials or raw URL: %q", msg)
+			}
+		})
+	}
+}

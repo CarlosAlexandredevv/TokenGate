@@ -160,5 +160,5 @@ func parseRequiredURL(lookup func(string) (string, bool), key string, allowedSch
 			return val, nil
 		}
 	}
-	return "", fmt.Errorf("invalid %s %q: must start with one of %s", key, val, strings.Join(allowedSchemes, ", "))
+	return "", fmt.Errorf("invalid %s: must start with one of %s", key, strings.Join(allowedSchemes, ", "))
 }
