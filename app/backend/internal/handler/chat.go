@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 )
@@ -41,6 +42,13 @@ func handleChatCompletions(exec *fallback.Executor) http.HandlerFunc {
 			w.Header().Set("X-Request-Id", reqID)
 		}
 
+		keyRec, ok := apiKeyFromContext(r.Context())
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "missing api key context")
+			logAuthRejection(reqID, http.StatusUnauthorized, "authentication_error", "invalid_api_key", apikey.Record{})
+			return
+		}
+
 		req, err := decodeChatRequest(w, r)
 		if err != nil {
 			var maxBytesErr *http.MaxBytesError
@@ -57,6 +65,12 @@ func handleChatCompletions(exec *fallback.Executor) http.HandlerFunc {
 		if err := validateChatRequest(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())
 			logChatRequest(reqID, "", req.Model, http.StatusBadRequest, time.Since(start), provider.Usage{}, 0, 0, "invalid_request_error", "invalid_request")
+			return
+		}
+
+		if !apikey.AllowsModel(keyRec.AllowedModels, req.Model) {
+			writeError(w, http.StatusForbidden, "permission_error", "model_not_allowed", "api key is not permitted to use the requested model")
+			logChatRequest(reqID, "", req.Model, http.StatusForbidden, time.Since(start), provider.Usage{}, 0, 0, "permission_error", "model_not_allowed")
 			return
 		}
 

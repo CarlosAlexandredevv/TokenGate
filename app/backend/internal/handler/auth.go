@@ -33,7 +33,10 @@ func parseBearerToken(header string) (string, bool) {
 	return parts[1], true
 }
 
-func requireAPIKey(keys apikey.Store, next http.HandlerFunc) http.HandlerFunc {
+func requireAPIKey(keys apikey.Store, clock func() time.Time, next http.HandlerFunc) http.HandlerFunc {
+	if clock == nil {
+		clock = time.Now
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		reqID := resolveRequestID(r.Header.Get("X-Request-Id"))
 		w.Header().Set("X-Request-Id", reqID)
@@ -60,6 +63,17 @@ func requireAPIKey(keys apikey.Store, next http.HandlerFunc) http.HandlerFunc {
 			}
 			writeError(w, http.StatusServiceUnavailable, "server_error", "auth_unavailable", "authentication service is unavailable")
 			logAuthRejection(reqID, http.StatusServiceUnavailable, "server_error", "auth_unavailable", apikey.Record{})
+			return
+		}
+
+		if rec.Status == apikey.StatusRevoked {
+			writeError(w, http.StatusUnauthorized, "authentication_error", "api_key_revoked", "api key has been revoked")
+			logAuthRejection(reqID, http.StatusUnauthorized, "authentication_error", "api_key_revoked", rec)
+			return
+		}
+		if rec.ExpiresAt != nil && !clock().Before(*rec.ExpiresAt) {
+			writeError(w, http.StatusUnauthorized, "authentication_error", "api_key_expired", "api key has expired")
+			logAuthRejection(reqID, http.StatusUnauthorized, "authentication_error", "api_key_expired", rec)
 			return
 		}
 
