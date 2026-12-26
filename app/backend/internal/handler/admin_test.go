@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -158,4 +159,164 @@ func TestKEY02AndKEY08CreateValidationAndBodyLimit(t *testing.T) {
 		}
 		assertErrorEnvelope(t, rr, "invalid_request_error", "request_too_large")
 	})
+}
+
+func TestKEY03KEY04ListAPIKeysAndNoSecrets(t *testing.T) {
+	t1 := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 12, 26, 11, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	revAt := t3.Add(time.Minute)
+
+	plainA := "sk-gw-secret-key-A-0123456789abcdef0123456"
+	hashA := apikey.Hash(plainA)
+	store := newMemoryKeyStore(
+		apikey.Record{ID: "k1", TenantID: "tenant-a", Name: "first", KeyPrefix: plainA[:12], KeyHash: hashA, Status: apikey.StatusActive, CreatedAt: t1},
+		apikey.Record{ID: "k2", TenantID: "tenant-b", Name: "second", KeyPrefix: "sk-gw-bbbbbb", KeyHash: apikey.Hash("key-b"), Status: apikey.StatusActive, CreatedAt: t2},
+		apikey.Record{ID: "k3", TenantID: "tenant-a", Name: "third", KeyPrefix: "sk-gw-cccccc", KeyHash: apikey.Hash("key-c"), Status: apikey.StatusRevoked, CreatedAt: t3, RevokedAt: &revAt},
+	)
+	mux := NewMux(newTestExecutor(t, provider.NewMock(provider.MockConfig{})), store, testAdminKey)
+
+	t.Run("KEY-03 lists all keys ordered by created_at DESC without secrets", func(t *testing.T) {
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, newAdminReq(http.MethodGet, "/admin/keys", "", "Bearer "+testAdminKey))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+		}
+		raw := rr.Body.String()
+		if strings.Contains(raw, plainA) || strings.Contains(raw, hashA) || strings.Contains(raw, "key_hash") || strings.Contains(raw, "api_key") {
+			t.Fatalf("list response leaked secret fields: %s", raw)
+		}
+
+		var resp apikey.ListResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode list response: %v", err)
+		}
+		if len(resp.Data) != 3 || resp.Data[0].ID != "k3" || resp.Data[1].ID != "k2" || resp.Data[2].ID != "k1" {
+			t.Fatalf("unexpected order or count: %+v", resp.Data)
+		}
+	})
+
+	t.Run("KEY-03 filters by tenant_id query parameter", func(t *testing.T) {
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, newAdminReq(http.MethodGet, "/admin/keys?tenant_id=tenant-a", "", "Bearer "+testAdminKey))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+		}
+		var resp apikey.ListResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode list response: %v", err)
+		}
+		if len(resp.Data) != 2 || resp.Data[0].ID != "k3" || resp.Data[1].ID != "k1" {
+			t.Fatalf("unexpected filtered data: %+v", resp.Data)
+		}
+	})
+
+	t.Run("KEY-04 list requires admin key", func(t *testing.T) {
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, newAdminReq(http.MethodGet, "/admin/keys", "", ""))
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rr.Code)
+		}
+		assertErrorEnvelope(t, rr, "authentication_error", "invalid_admin_key")
+	})
+}
+
+func TestKEY05KEY06RevokeAPIKey(t *testing.T) {
+	t0 := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	now := t0
+	plain := "sk-gw-revoke-me-0123456789abcdef0123456789"
+	hash := apikey.Hash(plain)
+	store := newMemoryKeyStore(apikey.Record{
+		ID:        "k-rev",
+		TenantID:  "tenant-a",
+		Name:      "to revoke",
+		KeyPrefix: plain[:12],
+		KeyHash:   hash,
+		Status:    apikey.StatusActive,
+		CreatedAt: t0,
+	})
+	mux := NewMux(newTestExecutor(t, provider.NewMock(provider.MockConfig{})), store, testAdminKey, WithClock(func() time.Time { return now }))
+
+	t.Run("KEY-05 returns 404 for unknown key id", func(t *testing.T) {
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, newAdminReq(http.MethodPost, "/admin/keys/missing/revoke", "", "Bearer "+testAdminKey))
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404; body=%s", rr.Code, rr.Body.String())
+		}
+		assertErrorEnvelope(t, rr, "invalid_request_error", "api_key_not_found")
+	})
+
+	t.Run("KEY-06 revokes active key and stays idempotent preserving revoked_at", func(t *testing.T) {
+		now = t0.Add(5 * time.Minute)
+		rr1 := httptest.NewRecorder()
+		mux.ServeHTTP(rr1, newAdminReq(http.MethodPost, "/admin/keys/k-rev/revoke", "", "Bearer "+testAdminKey))
+		if rr1.Code != http.StatusOK {
+			t.Fatalf("first revoke status = %d, want 200; body=%s", rr1.Code, rr1.Body.String())
+		}
+		raw1 := rr1.Body.String()
+		if strings.Contains(raw1, plain) || strings.Contains(raw1, hash) || strings.Contains(raw1, "key_hash") || strings.Contains(raw1, "api_key") {
+			t.Fatalf("KEY-04 revoke response leaked secrets: %s", raw1)
+		}
+
+		var rec1 apikey.Record
+		if err := json.Unmarshal(rr1.Body.Bytes(), &rec1); err != nil {
+			t.Fatalf("decode revoke response: %v", err)
+		}
+		if rec1.Status != apikey.StatusRevoked || rec1.RevokedAt == nil || !rec1.RevokedAt.Equal(now) {
+			t.Fatalf("unexpected revoked record: %+v", rec1)
+		}
+
+		firstRevokedAt := *rec1.RevokedAt
+		now = t0.Add(30 * time.Minute)
+		rr2 := httptest.NewRecorder()
+		mux.ServeHTTP(rr2, newAdminReq(http.MethodPost, "/admin/keys/k-rev/revoke", "", "Bearer "+testAdminKey))
+		if rr2.Code != http.StatusOK {
+			t.Fatalf("second revoke status = %d, want 200; body=%s", rr2.Code, rr2.Body.String())
+		}
+		var rec2 apikey.Record
+		if err := json.Unmarshal(rr2.Body.Bytes(), &rec2); err != nil {
+			t.Fatalf("decode second revoke response: %v", err)
+		}
+		if rec2.RevokedAt == nil || !rec2.RevokedAt.Equal(firstRevokedAt) {
+			t.Fatalf("revoked_at changed on idempotent revoke: got %v, want %v", rec2.RevokedAt, firstRevokedAt)
+		}
+	})
+
+	t.Run("KEY-06 revoke requires admin key", func(t *testing.T) {
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, newAdminReq(http.MethodPost, "/admin/keys/k-rev/revoke", "", "Bearer wrong"))
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rr.Code)
+		}
+		assertErrorEnvelope(t, rr, "authentication_error", "invalid_admin_key")
+	})
+}
+
+func TestKEY07StorageUnavailableReturns503(t *testing.T) {
+	dbErr := errors.New("postgres down")
+	store := newMemoryKeyStore()
+	store.saveErr = dbErr
+	store.listErr = dbErr
+	store.revErr = dbErr
+	mux := NewMux(newTestExecutor(t, provider.NewMock(provider.MockConfig{})), store, testAdminKey)
+
+	for _, tc := range []struct {
+		name   string
+		method string
+		target string
+		body   string
+	}{
+		{name: "create", method: http.MethodPost, target: "/admin/keys", body: `{"tenant_id":"t1","name":"k1"}`},
+		{name: "list", method: http.MethodGet, target: "/admin/keys"},
+		{name: "revoke", method: http.MethodPost, target: "/admin/keys/k1/revoke"},
+	} {
+		t.Run("KEY-07 "+tc.name, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, newAdminReq(tc.method, tc.target, tc.body, "Bearer "+testAdminKey))
+			if rr.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503; body=%s", rr.Code, rr.Body.String())
+			}
+			assertErrorEnvelope(t, rr, "server_error", "storage_unavailable")
+		})
+	}
 }

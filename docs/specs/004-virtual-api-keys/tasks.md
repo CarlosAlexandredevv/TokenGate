@@ -13,7 +13,7 @@
   Where: `app/backend/internal/handler/auth.go`, `app/backend/internal/handler/chat.go`, `app/backend/internal/handler/health.go`, `app/backend/internal/handler/auth_test.go`
 - [x] **S3** Admin authentication (`requireAdminKey` using constant-time match) and key provisioning (`POST /admin/keys`, shared `decodeStrictJSON` preserving `invalid_json` on chat and `invalid_request` on admin, `KEY-02` length/count bounds, `expires_at` strict `RFC3339`, `1 MiB` body limit) - ADM-01, ADM-02, KEY-01, KEY-02, KEY-08
   Where: `app/backend/internal/handler/admin.go`, `app/backend/internal/handler/chat.go`, `app/backend/internal/handler/health.go`, `app/backend/internal/handler/admin_test.go`
-- [ ] **S4** Admin key listing (`GET /admin/keys` with optional `?tenant_id=`, `created_at DESC`, omitting secrets), atomic idempotent revocation (`POST /admin/keys/{id}/revoke`), DB outage mapping (`503 storage_unavailable`), and structured `slog` observability without secret leakage - KEY-03, KEY-04, KEY-05, KEY-06, KEY-07, OBS-01
+- [x] **S4** Admin key listing (`GET /admin/keys` with optional `?tenant_id=`, `created_at DESC`, omitting secrets), atomic idempotent revocation (`POST /admin/keys/{id}/revoke`), DB outage mapping (`503 storage_unavailable`), and structured `slog` observability without secret leakage - KEY-03, KEY-04, KEY-05, KEY-06, KEY-07, OBS-01
   Where: `app/backend/internal/handler/admin.go`, `app/backend/internal/handler/admin_test.go`, `app/backend/internal/handler/auth.go`, `app/backend/internal/handler/chat.go`, `app/backend/internal/handler/auth_test.go`
 
 ## Handoff

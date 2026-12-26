@@ -146,6 +146,77 @@ func handleCreateAPIKey(keys apikey.Store, clock func() time.Time) http.HandlerF
 	}
 }
 
+func handleListAPIKeys(keys apikey.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		reqID := w.Header().Get("X-Request-Id")
+		if reqID == "" {
+			reqID = resolveRequestID(r.Header.Get("X-Request-Id"))
+			w.Header().Set("X-Request-Id", reqID)
+		}
+
+		tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+		if keys == nil {
+			writeError(w, http.StatusServiceUnavailable, "server_error", "storage_unavailable", "api key storage is unavailable")
+			logAdminEvent(reqID, r.Method, "/admin/keys", http.StatusServiceUnavailable, tenantID, "", "", "server_error", "storage_unavailable")
+			return
+		}
+
+		records, err := keys.List(r.Context(), tenantID)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "server_error", "storage_unavailable", "api key storage is unavailable")
+			logAdminEvent(reqID, r.Method, "/admin/keys", http.StatusServiceUnavailable, tenantID, "", "", "server_error", "storage_unavailable")
+			return
+		}
+		if records == nil {
+			records = []apikey.Record{}
+		}
+
+		writeJSON(w, http.StatusOK, apikey.ListResponse{Data: records})
+		logAdminEvent(reqID, r.Method, "/admin/keys", http.StatusOK, tenantID, "", "", "", "")
+	}
+}
+
+func handleRevokeAPIKey(keys apikey.Store, clock func() time.Time) http.HandlerFunc {
+	if clock == nil {
+		clock = time.Now
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		reqID := w.Header().Get("X-Request-Id")
+		if reqID == "" {
+			reqID = resolveRequestID(r.Header.Get("X-Request-Id"))
+			w.Header().Set("X-Request-Id", reqID)
+		}
+
+		id := strings.TrimSpace(r.PathValue("id"))
+		if id == "" {
+			writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", "api key id is required")
+			logAdminEvent(reqID, r.Method, "/admin/keys/{id}/revoke", http.StatusBadRequest, "", "", "", "invalid_request_error", "invalid_request")
+			return
+		}
+
+		if keys == nil {
+			writeError(w, http.StatusServiceUnavailable, "server_error", "storage_unavailable", "api key storage is unavailable")
+			logAdminEvent(reqID, r.Method, "/admin/keys/{id}/revoke", http.StatusServiceUnavailable, "", id, "", "server_error", "storage_unavailable")
+			return
+		}
+
+		rec, err := keys.Revoke(r.Context(), id, clock().UTC())
+		if err != nil {
+			if errors.Is(err, apikey.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "invalid_request_error", "api_key_not_found", "api key not found")
+				logAdminEvent(reqID, r.Method, "/admin/keys/{id}/revoke", http.StatusNotFound, "", id, "", "invalid_request_error", "api_key_not_found")
+				return
+			}
+			writeError(w, http.StatusServiceUnavailable, "server_error", "storage_unavailable", "api key storage is unavailable")
+			logAdminEvent(reqID, r.Method, "/admin/keys/{id}/revoke", http.StatusServiceUnavailable, "", id, "", "server_error", "storage_unavailable")
+			return
+		}
+
+		writeJSON(w, http.StatusOK, rec)
+		logAdminEvent(reqID, r.Method, "/admin/keys/{id}/revoke", http.StatusOK, rec.TenantID, rec.ID, rec.KeyPrefix, "", "")
+	}
+}
+
 func logAdminEvent(reqID, method, route string, status int, tenantID, keyID, keyPrefix, errType, errCode string) {
 	attrs := []any{
 		"request_id", reqID,
