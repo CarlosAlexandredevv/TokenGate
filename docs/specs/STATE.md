@@ -32,10 +32,10 @@
 ## Handoff
 
 - **Feature**: `docs/specs/004-virtual-api-keys/`
-- **Phase / Slice**: Specify (awaiting spec approval)
-- **Completed**: `001`, `002`, `003` (PR #7 merged on `main`)
-- **In-progress**: `docs/specs/004-virtual-api-keys/spec.md`
-- **Next step**: Present `spec.md` for user approval, then proceed to Design and Tasks.
+- **Phase / Slice**: Complete (ready for PR review / push when approved)
+- **Completed**: `001`, `002`, `003`, `004` (`S1`–`S4` + Verifier fix `45cff6b`)
+- **In-progress**: none
+- **Next step**: Open PR for `feat/004-virtual-api-keys` when user requests push, or move to first real provider adapter to finish Phase 1.
 - **Blockers**: none
-- **Uncommitted files**: `docs/specs/STATE.md`, `docs/specs/004-virtual-api-keys/spec.md`
+- **Uncommitted files**: none
 - **Branch**: `feat/004-virtual-api-keys`
