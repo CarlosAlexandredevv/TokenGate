@@ -31,11 +31,11 @@
 
 ## Handoff
 
-- **Feature**: `docs/specs/004-virtual-api-keys/`
-- **Phase / Slice**: Complete (ready for PR review / push when approved)
-- **Completed**: `001`, `002`, `003`, `004` (`S1`–`S4` + Verifier fix `45cff6b`)
+- **Feature**: `docs/specs/005-openai-compatible-provider/`
+- **Phase / Slice**: Complete (Phase 1 roadmap complete; ready for PR review / push when approved)
+- **Completed**: `001`, `002`, `003`, `004`, `005` (`S1`–`S3` + Verifier fix `5cf66fe`)
 - **In-progress**: none
-- **Next step**: Open PR for `feat/004-virtual-api-keys` when user requests push, or move to first real provider adapter to finish Phase 1.
+- **Next step**: Open PR for `feat/005-openai-compatible-provider` when user requests push, or move to Phase 2 (or optional `Dockerfile`/gateway service in `docker-compose.yml`).
 - **Blockers**: none
 - **Uncommitted files**: none
-- **Branch**: `feat/004-virtual-api-keys`
+- **Branch**: `feat/005-openai-compatible-provider`
