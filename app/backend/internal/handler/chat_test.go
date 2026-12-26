@@ -53,6 +53,14 @@ func cloneRecord(rec apikey.Record) apikey.Record {
 	if rec.AllowedModels != nil {
 		cp.AllowedModels = append([]string(nil), rec.AllowedModels...)
 	}
+	if rec.RPMLimit != nil {
+		v := *rec.RPMLimit
+		cp.RPMLimit = &v
+	}
+	if rec.TPMLimit != nil {
+		v := *rec.TPMLimit
+		cp.TPMLimit = &v
+	}
 	if rec.RevokedAt != nil {
 		t := *rec.RevokedAt
 		cp.RevokedAt = &t

@@ -474,3 +474,55 @@ func TestTargetProviderConfig(t *testing.T) {
 		}
 	})
 }
+
+func TestRateLimitDefaultsConfig(t *testing.T) {
+	t.Run("RL-01 defaults DEFAULT_RPM_LIMIT to 60 and DEFAULT_TPM_LIMIT to 100000", func(t *testing.T) {
+		cfg, err := LoadFrom(mapLookup(baseEnv()))
+		if err != nil {
+			t.Fatalf("LoadFrom defaults: %v", err)
+		}
+		if cfg.DefaultRPMLimit != 60 || cfg.DefaultTPMLimit != 100000 {
+			t.Errorf("got RPM=%d TPM=%d, want 60/100000", cfg.DefaultRPMLimit, cfg.DefaultTPMLimit)
+		}
+
+		env := baseEnv()
+		env["DEFAULT_RPM_LIMIT"] = "  120  "
+		env["DEFAULT_TPM_LIMIT"] = "2147483647"
+		custom, err := LoadFrom(mapLookup(env))
+		if err != nil {
+			t.Fatalf("LoadFrom custom: %v", err)
+		}
+		if custom.DefaultRPMLimit != 120 || custom.DefaultTPMLimit != 2147483647 {
+			t.Errorf("got RPM=%d TPM=%d, want 120/2147483647", custom.DefaultRPMLimit, custom.DefaultTPMLimit)
+		}
+	})
+
+	t.Run("RL-01 rejects non-integer, non-positive, and >MaxInt32 rate limit env vars", func(t *testing.T) {
+		cases := []struct {
+			key string
+			val string
+		}{
+			{key: "DEFAULT_RPM_LIMIT", val: "abc"},
+			{key: "DEFAULT_RPM_LIMIT", val: "0"},
+			{key: "DEFAULT_RPM_LIMIT", val: "-5"},
+			{key: "DEFAULT_RPM_LIMIT", val: "2147483648"},
+			{key: "DEFAULT_TPM_LIMIT", val: "1.5"},
+			{key: "DEFAULT_TPM_LIMIT", val: "0"},
+			{key: "DEFAULT_TPM_LIMIT", val: "-100"},
+			{key: "DEFAULT_TPM_LIMIT", val: "2147483648"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.key+"="+tc.val, func(t *testing.T) {
+				env := baseEnv()
+				env[tc.key] = tc.val
+				_, err := LoadFrom(mapLookup(env))
+				if err == nil {
+					t.Fatalf("expected error for %s=%q, got nil", tc.key, tc.val)
+				}
+				if !strings.Contains(err.Error(), tc.key) {
+					t.Errorf("error = %q, want env var name %q", err.Error(), tc.key)
+				}
+			})
+		}
+	})
+}

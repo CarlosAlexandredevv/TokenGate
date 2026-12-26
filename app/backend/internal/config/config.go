@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -22,6 +23,8 @@ const (
 	defaultCBCooldown          = 30 * time.Second
 	defaultCBHalfOpenMaxProbes = 1
 	minDefaultCBProbeLease     = 10 * time.Second
+	defaultRPMLimit            = 60
+	defaultTPMLimit            = 100000
 )
 
 // MockTargetConfig holds per-target overrides for a named mock provider in FallbackChain.
@@ -59,6 +62,8 @@ type Config struct {
 	CBCooldown          time.Duration
 	CBHalfOpenMaxProbes int
 	CBProbeLease        time.Duration
+	DefaultRPMLimit     int
+	DefaultTPMLimit     int
 	MockTargets         map[string]MockTargetConfig
 	Targets             map[string]TargetConfig
 }
@@ -151,6 +156,16 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, fmt.Errorf("invalid CB_PROBE_LEASE %s: must be greater than ATTEMPT_TIMEOUT %s", cbProbeLease, attemptTimeout)
 	}
 
+	defaultRPMLimitVal, err := parseBoundedPositiveInt(lookup, "DEFAULT_RPM_LIMIT", defaultRPMLimit, math.MaxInt32)
+	if err != nil {
+		return Config{}, err
+	}
+
+	defaultTPMLimitVal, err := parseBoundedPositiveInt(lookup, "DEFAULT_TPM_LIMIT", defaultTPMLimit, math.MaxInt32)
+	if err != nil {
+		return Config{}, err
+	}
+
 	targets, mockTargets, err := parseTargets(lookup, fallbackChain, mockLatency, mockErrorStatus, trimmedMockResponseText)
 	if err != nil {
 		return Config{}, err
@@ -172,6 +187,8 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		CBCooldown:          cbCooldown,
 		CBHalfOpenMaxProbes: cbHalfOpenMaxProbes,
 		CBProbeLease:        cbProbeLease,
+		DefaultRPMLimit:     defaultRPMLimitVal,
+		DefaultTPMLimit:     defaultTPMLimitVal,
 		MockTargets:         mockTargets,
 		Targets:             targets,
 	}, nil
@@ -248,6 +265,19 @@ func parsePositiveInt(lookup func(string) (string, bool), key string, fallback i
 	val, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil || val <= 0 {
 		return 0, fmt.Errorf("invalid %s %q: must be a positive integer", key, raw)
+	}
+	return val, nil
+}
+
+func parseBoundedPositiveInt(lookup func(string) (string, bool), key string, fallback, maxVal int) (int, error) {
+	raw, ok := lookup(key)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return fallback, nil
+	}
+
+	val, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || val <= 0 || val > maxVal {
+		return 0, fmt.Errorf("invalid %s %q: must be an integer between 1 and %d", key, raw, maxVal)
 	}
 	return val, nil
 }

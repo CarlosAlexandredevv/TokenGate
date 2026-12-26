@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -14,6 +15,8 @@ type createAPIKeyRequest struct {
 	TenantID      string   `json:"tenant_id"`
 	Name          string   `json:"name"`
 	AllowedModels []string `json:"allowed_models"`
+	RPMLimit      *int     `json:"rpm_limit"`
+	TPMLimit      *int     `json:"tpm_limit"`
 	ExpiresAt     *string  `json:"expires_at"`
 }
 
@@ -79,6 +82,17 @@ func handleCreateAPIKey(keys apikey.Store, clock func() time.Time) http.HandlerF
 			return
 		}
 
+		if err := validateOptionalRateLimit("rpm_limit", req.RPMLimit); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())
+			logAdminEvent(reqID, r.Method, "/admin/keys", http.StatusBadRequest, tenantID, "", "", "invalid_request_error", "invalid_request")
+			return
+		}
+		if err := validateOptionalRateLimit("tpm_limit", req.TPMLimit); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())
+			logAdminEvent(reqID, r.Method, "/admin/keys", http.StatusBadRequest, tenantID, "", "", "invalid_request_error", "invalid_request")
+			return
+		}
+
 		var expiresAt *time.Time
 		if req.ExpiresAt != nil {
 			rawExp := strings.TrimSpace(*req.ExpiresAt)
@@ -123,6 +137,8 @@ func handleCreateAPIKey(keys apikey.Store, clock func() time.Time) http.HandlerF
 			KeyPrefix:     prefix,
 			KeyHash:       hash,
 			AllowedModels: allowedModels,
+			RPMLimit:      req.RPMLimit,
+			TPMLimit:      req.TPMLimit,
 			Status:        apikey.StatusActive,
 			CreatedAt:     now,
 			ExpiresAt:     expiresAt,
@@ -215,6 +231,16 @@ func handleRevokeAPIKey(keys apikey.Store, clock func() time.Time) http.HandlerF
 		writeJSON(w, http.StatusOK, rec)
 		logAdminEvent(reqID, r.Method, "/admin/keys/{id}/revoke", http.StatusOK, rec.TenantID, rec.ID, rec.KeyPrefix, "", "")
 	}
+}
+
+func validateOptionalRateLimit(field string, v *int) error {
+	if v == nil {
+		return nil
+	}
+	if *v <= 0 || *v > math.MaxInt32 {
+		return errors.New(field + " must be an integer between 1 and 2147483647")
+	}
+	return nil
 }
 
 func logAdminEvent(reqID, method, route string, status int, tenantID, keyID, keyPrefix, errType, errCode string) {
