@@ -64,52 +64,54 @@ func TestADM01AndADM02AdminProtection(t *testing.T) {
 }
 
 func TestKEY01CreateAPIKeyStoresHashOnly(t *testing.T) {
-	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
-	exp := now.Add(24 * time.Hour).Format(time.RFC3339)
-	store := newMemoryKeyStore()
-	mux := NewMux(newTestExecutor(t, provider.NewMock(provider.MockConfig{})), store, testAdminKey, WithClock(func() time.Time { return now }))
+	t.Run("KEY-01 generates key and stores sha256 hash only", func(t *testing.T) {
+		now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		exp := now.Add(24 * time.Hour).Format(time.RFC3339)
+		store := newMemoryKeyStore()
+		mux := NewMux(newTestExecutor(t, provider.NewMock(provider.MockConfig{})), store, testAdminKey, WithClock(func() time.Time { return now }))
 
-	body := `{"tenant_id":" tenant-a ","name":" prod key ","allowed_models":["gpt-4o","gpt-4o"],"expires_at":"` + exp + `"}`
-	rr := httptest.NewRecorder()
-	mux.ServeHTTP(rr, newAdminReq(http.MethodPost, "/admin/keys", body, "Bearer "+testAdminKey))
+		body := `{"tenant_id":" tenant-a ","name":" prod key ","allowed_models":["gpt-4o","gpt-4o"],"expires_at":"` + exp + `"}`
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, newAdminReq(http.MethodPost, "/admin/keys", body, "Bearer "+testAdminKey))
 
-	if rr.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want 201; body=%s", rr.Code, rr.Body.String())
-	}
-	if strings.Contains(rr.Body.String(), "key_hash") {
-		t.Fatalf("response leaked key_hash: %s", rr.Body.String())
-	}
+		if rr.Code != http.StatusCreated {
+			t.Fatalf("status = %d, want 201; body=%s", rr.Code, rr.Body.String())
+		}
+		if strings.Contains(rr.Body.String(), "key_hash") {
+			t.Fatalf("response leaked key_hash: %s", rr.Body.String())
+		}
 
-	var resp apikey.CreateResponse
-	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if !strings.HasPrefix(resp.APIKey, "sk-gw-") || len(resp.APIKey) != 49 {
-		t.Errorf("unexpected api_key format: %q", resp.APIKey)
-	}
-	if resp.TenantID != "tenant-a" || resp.Name != "prod key" || resp.Status != apikey.StatusActive {
-		t.Errorf("unexpected metadata: %+v", resp.Record)
-	}
-	if resp.KeyPrefix != resp.APIKey[:12] {
-		t.Errorf("key_prefix = %q, want %q", resp.KeyPrefix, resp.APIKey[:12])
-	}
-	if len(resp.AllowedModels) != 1 || resp.AllowedModels[0] != "gpt-4o" {
-		t.Errorf("allowed_models = %v, want [gpt-4o]", resp.AllowedModels)
-	}
-	if resp.ExpiresAt == nil || resp.ExpiresAt.Format(time.RFC3339) != exp {
-		t.Errorf("expires_at = %v, want %s", resp.ExpiresAt, exp)
-	}
+		var resp apikey.CreateResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if !strings.HasPrefix(resp.APIKey, "sk-gw-") || len(resp.APIKey) != 49 {
+			t.Errorf("unexpected api_key format: %q", resp.APIKey)
+		}
+		if resp.TenantID != "tenant-a" || resp.Name != "prod key" || resp.Status != apikey.StatusActive {
+			t.Errorf("unexpected metadata: %+v", resp.Record)
+		}
+		if resp.KeyPrefix != resp.APIKey[:12] {
+			t.Errorf("key_prefix = %q, want %q", resp.KeyPrefix, resp.APIKey[:12])
+		}
+		if len(resp.AllowedModels) != 1 || resp.AllowedModels[0] != "gpt-4o" {
+			t.Errorf("allowed_models = %v, want [gpt-4o]", resp.AllowedModels)
+		}
+		if resp.ExpiresAt == nil || resp.ExpiresAt.Format(time.RFC3339) != exp {
+			t.Errorf("expires_at = %v, want %s", resp.ExpiresAt, exp)
+		}
 
-	stored, ok := store.records[resp.ID]
-	if !ok {
-		t.Fatalf("created key %q not found in store", resp.ID)
-	}
-	if stored.KeyHash != apikey.Hash(resp.APIKey) {
-		t.Errorf("stored key_hash mismatch")
-	}
-	if stored.KeyHash == resp.APIKey || strings.Contains(stored.KeyHash, "sk-gw-") {
-		t.Errorf("store persisted plaintext key")
-	}
+		stored, ok := store.records[resp.ID]
+		if !ok {
+			t.Fatalf("created key %q not found in store", resp.ID)
+		}
+		if stored.KeyHash != apikey.Hash(resp.APIKey) {
+			t.Errorf("stored key_hash mismatch")
+		}
+		if stored.KeyHash == resp.APIKey || strings.Contains(stored.KeyHash, "sk-gw-") {
+			t.Errorf("store persisted plaintext key")
+		}
+	})
 }
 
 func TestKEY02AndKEY08CreateValidationAndBodyLimit(t *testing.T) {

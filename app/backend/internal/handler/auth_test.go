@@ -195,59 +195,61 @@ func TestAUTH05FailClosedOnStoreError(t *testing.T) {
 }
 
 func TestOBS01LogsIdentityWithoutSecrets(t *testing.T) {
-	var logBuf bytes.Buffer
-	prevLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
-	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+	t.Run("OBS-01 logs tenant and key identity without secrets", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
-	seed := defaultSeedKey()
-	store := newMemoryKeyStore(seed)
-	cp := &countingProvider{name: "mock"}
-	mux := NewMux(newTestExecutor(t, cp), store, testAdminKey)
+		seed := defaultSeedKey()
+		store := newMemoryKeyStore(seed)
+		cp := &countingProvider{name: "mock"}
+		mux := NewMux(newTestExecutor(t, cp), store, testAdminKey)
 
-	// 1. Authenticated chat success
-	rr := httptest.NewRecorder()
-	mux.ServeHTTP(rr, newAuthedChatReq(`{"model":"mock-gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}`))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("chat status = %d, want 200", rr.Code)
-	}
-
-	// 2. Invalid API key
-	badKey := "sk-gw-invalid-secret-never-log-000000000000"
-	reqBad := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"mock","messages":[{"role":"user","content":"hi"}]}`))
-	reqBad.Header.Set("Authorization", "Bearer "+badKey)
-	mux.ServeHTTP(httptest.NewRecorder(), reqBad)
-
-	// 3. Admin auth failure
-	badAdmin := "wrong-admin-secret-never-log"
-	mux.ServeHTTP(httptest.NewRecorder(), newAdminReq(http.MethodGet, "/admin/keys", "", "Bearer "+badAdmin))
-
-	// 4. Admin create success
-	rrCreate := httptest.NewRecorder()
-	mux.ServeHTTP(rrCreate, newAdminReq(http.MethodPost, "/admin/keys", `{"tenant_id":"t-obs","name":"obs key"}`, "Bearer "+testAdminKey))
-	if rrCreate.Code != http.StatusCreated {
-		t.Fatalf("create status = %d, want 201", rrCreate.Code)
-	}
-	var created apikey.CreateResponse
-	if err := json.Unmarshal(rrCreate.Body.Bytes(), &created); err != nil {
-		t.Fatalf("decode created response: %v", err)
-	}
-
-	logs := logBuf.String()
-	for _, want := range []string{`"tenant_id":"tenant-1"`, `"key_id":"key-test-1"`, `"key_prefix":"` + testKeyPrefix + `"`} {
-		if !strings.Contains(logs, want) {
-			t.Errorf("OBS-01 log missing %s: %s", want, logs)
+		// 1. Authenticated chat success
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, newAuthedChatReq(`{"model":"mock-gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}`))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("chat status = %d, want 200", rr.Code)
 		}
-	}
 
-	for _, secret := range []string{testAPIKey, seed.KeyHash, badKey, apikey.Hash(badKey), testAdminKey, badAdmin, created.APIKey} {
-		if strings.Contains(logs, secret) {
-			t.Errorf("OBS-01 log leaked secret %q: %s", secret, logs)
+		// 2. Invalid API key
+		badKey := "sk-gw-invalid-secret-never-log-000000000000"
+		reqBad := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"mock","messages":[{"role":"user","content":"hi"}]}`))
+		reqBad.Header.Set("Authorization", "Bearer "+badKey)
+		mux.ServeHTTP(httptest.NewRecorder(), reqBad)
+
+		// 3. Admin auth failure
+		badAdmin := "wrong-admin-secret-never-log"
+		mux.ServeHTTP(httptest.NewRecorder(), newAdminReq(http.MethodGet, "/admin/keys", "", "Bearer "+badAdmin))
+
+		// 4. Admin create success
+		rrCreate := httptest.NewRecorder()
+		mux.ServeHTTP(rrCreate, newAdminReq(http.MethodPost, "/admin/keys", `{"tenant_id":"t-obs","name":"obs key"}`, "Bearer "+testAdminKey))
+		if rrCreate.Code != http.StatusCreated {
+			t.Fatalf("create status = %d, want 201", rrCreate.Code)
 		}
-	}
-	for _, rec := range store.records {
-		if strings.Contains(logs, rec.KeyHash) {
-			t.Errorf("OBS-01 log leaked stored key_hash %q", rec.KeyHash)
+		var created apikey.CreateResponse
+		if err := json.Unmarshal(rrCreate.Body.Bytes(), &created); err != nil {
+			t.Fatalf("decode created response: %v", err)
 		}
-	}
+
+		logs := logBuf.String()
+		for _, want := range []string{`"tenant_id":"tenant-1"`, `"key_id":"key-test-1"`, `"key_prefix":"` + testKeyPrefix + `"`} {
+			if !strings.Contains(logs, want) {
+				t.Errorf("OBS-01 log missing %s: %s", want, logs)
+			}
+		}
+
+		for _, secret := range []string{testAPIKey, seed.KeyHash, badKey, apikey.Hash(badKey), testAdminKey, badAdmin, created.APIKey} {
+			if strings.Contains(logs, secret) {
+				t.Errorf("OBS-01 log leaked secret %q: %s", secret, logs)
+			}
+		}
+		for _, rec := range store.records {
+			if strings.Contains(logs, rec.KeyHash) {
+				t.Errorf("OBS-01 log leaked stored key_hash %q", rec.KeyHash)
+			}
+		}
+	})
 }

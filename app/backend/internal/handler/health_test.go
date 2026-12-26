@@ -43,12 +43,14 @@ func TestHealthzMethodNotAllowed(t *testing.T) {
 }
 
 func TestAUTH06HealthzPublicWithoutAuthorization(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
-	rec := httptest.NewRecorder()
+	t.Run("AUTH-06 healthz remains public without authorization", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+		rec := httptest.NewRecorder()
 
-	NewMux(newTestExecutor(t, provider.NewMock(provider.MockConfig{})), nil, testAdminKey).ServeHTTP(rec, req)
+		NewMux(newTestExecutor(t, provider.NewMock(provider.MockConfig{})), nil, testAdminKey).ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
-	}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+		}
+	})
 }
