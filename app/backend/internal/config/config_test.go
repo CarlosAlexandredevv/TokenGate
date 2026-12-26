@@ -377,3 +377,100 @@ func TestFallbackAndBreakerConfig(t *testing.T) {
 		}
 	})
 }
+
+func TestTargetProviderConfig(t *testing.T) {
+	t.Run("CFG-01 defaults target type to mock and rejects unknown type", func(t *testing.T) {
+		env := baseEnv()
+		env["FALLBACK_CHAIN"] = "primary,backup"
+		env["FALLBACK_TARGET_PRIMARY_TYPE"] = "  OPENAI  "
+		env["FALLBACK_TARGET_PRIMARY_API_KEY"] = "sk-test-123"
+
+		cfg, err := LoadFrom(mapLookup(env))
+		if err != nil {
+			t.Fatalf("LoadFrom: %v", err)
+		}
+		if cfg.Targets["primary"].Type != "openai" {
+			t.Errorf("primary type = %q, want openai", cfg.Targets["primary"].Type)
+		}
+		if cfg.Targets["backup"].Type != "mock" {
+			t.Errorf("backup type = %q, want mock", cfg.Targets["backup"].Type)
+		}
+
+		bad := baseEnv()
+		bad["FALLBACK_CHAIN"] = "primary"
+		bad["FALLBACK_TARGET_PRIMARY_TYPE"] = "anthropic"
+		_, err = LoadFrom(mapLookup(bad))
+		if err == nil || !strings.Contains(err.Error(), "FALLBACK_TARGET_PRIMARY_TYPE") {
+			t.Errorf("expected error naming FALLBACK_TARGET_PRIMARY_TYPE, got %v", err)
+		}
+	})
+
+	t.Run("CFG-02 requires API key and redacts invalid BASE_URL without leaking secrets", func(t *testing.T) {
+		missingKey := baseEnv()
+		missingKey["FALLBACK_CHAIN"] = "openai-primary"
+		missingKey["FALLBACK_TARGET_OPENAI_PRIMARY_TYPE"] = "openai"
+		missingKey["FALLBACK_TARGET_OPENAI_PRIMARY_API_KEY"] = "   "
+		_, err := LoadFrom(mapLookup(missingKey))
+		if err == nil || !strings.Contains(err.Error(), "FALLBACK_TARGET_OPENAI_PRIMARY_API_KEY") {
+			t.Errorf("expected error naming API_KEY env var, got %v", err)
+		}
+
+		cases := []struct {
+			name   string
+			url    string
+			secret string
+		}{
+			{name: "invalid scheme", url: "ftp://secret:PASS1@example.com/v1", secret: "PASS1"},
+			{name: "empty host", url: "https:///v1", secret: "https:///v1"},
+			{name: "userinfo", url: "https://user:PASS2@api.openai.com/v1", secret: "PASS2"},
+			{name: "query", url: "https://api.openai.com/v1?api_key=SECRETQ", secret: "SECRETQ"},
+			{name: "fragment", url: "https://api.openai.com/v1#FRAGSECRET", secret: "FRAGSECRET"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				env := baseEnv()
+				env["FALLBACK_CHAIN"] = "openai-primary"
+				env["FALLBACK_TARGET_OPENAI_PRIMARY_TYPE"] = "openai"
+				env["FALLBACK_TARGET_OPENAI_PRIMARY_API_KEY"] = "sk-valid-key"
+				env["FALLBACK_TARGET_OPENAI_PRIMARY_BASE_URL"] = tc.url
+
+				_, err := LoadFrom(mapLookup(env))
+				if err == nil {
+					t.Fatalf("expected error for %s, got nil", tc.name)
+				}
+				msg := err.Error()
+				if !strings.Contains(msg, "FALLBACK_TARGET_OPENAI_PRIMARY_BASE_URL") {
+					t.Errorf("error = %q, want env var name", msg)
+				}
+				if strings.Contains(msg, tc.secret) || strings.Contains(msg, tc.url) || strings.Contains(msg, "sk-valid-key") {
+					t.Errorf("error leaked raw URL or secret: %q", msg)
+				}
+			})
+		}
+	})
+
+	t.Run("CFG-03 defaults OpenAI base URL and trims optional model override", func(t *testing.T) {
+		env := baseEnv()
+		env["FALLBACK_CHAIN"] = "openai-primary,local-vllm"
+		env["FALLBACK_TARGET_OPENAI_PRIMARY_TYPE"] = "openai"
+		env["FALLBACK_TARGET_OPENAI_PRIMARY_API_KEY"] = "  sk-primary  "
+		env["FALLBACK_TARGET_OPENAI_PRIMARY_MODEL"] = "  gpt-4o-mini  "
+		env["FALLBACK_TARGET_LOCAL_VLLM_TYPE"] = "openai"
+		env["FALLBACK_TARGET_LOCAL_VLLM_API_KEY"] = "local-token"
+		env["FALLBACK_TARGET_LOCAL_VLLM_BASE_URL"] = "http://localhost:8000/v1/"
+
+		cfg, err := LoadFrom(mapLookup(env))
+		if err != nil {
+			t.Fatalf("LoadFrom: %v", err)
+		}
+
+		p := cfg.Targets["openai-primary"]
+		if p.BaseURL != "https://api.openai.com/v1" || p.APIKey != "sk-primary" || p.Model != "gpt-4o-mini" {
+			t.Errorf("openai-primary = %+v, want default base URL, trimmed key and model", p)
+		}
+		v := cfg.Targets["local-vllm"]
+		if v.BaseURL != "http://localhost:8000/v1" || v.APIKey != "local-token" || v.Model != "" {
+			t.Errorf("local-vllm = %+v, want normalized localhost base URL", v)
+		}
+	})
+}

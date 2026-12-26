@@ -75,15 +75,9 @@ func run() error {
 		return err
 	}
 
-	providers := make([]provider.Provider, 0, len(cfg.FallbackChain))
-	for _, name := range cfg.FallbackChain {
-		target := cfg.MockTargets[name]
-		providers = append(providers, provider.NewMock(provider.MockConfig{
-			Name:         name,
-			Latency:      target.Latency,
-			ErrorStatus:  target.ErrorStatus,
-			ResponseText: target.ResponseText,
-		}))
+	providers, err := buildProviders(cfg)
+	if err != nil {
+		return err
 	}
 
 	exec, err := fallback.New(fallback.Config{
@@ -131,4 +125,34 @@ func run() error {
 	}
 	logger.Info("gateway stopped cleanly")
 	return nil
+}
+
+func buildProviders(cfg config.Config) ([]provider.Provider, error) {
+	providers := make([]provider.Provider, 0, len(cfg.FallbackChain))
+	for _, name := range cfg.FallbackChain {
+		target := cfg.Targets[name]
+		switch target.Type {
+		case "", "mock":
+			providers = append(providers, provider.NewMock(provider.MockConfig{
+				Name:         name,
+				Latency:      target.Latency,
+				ErrorStatus:  target.ErrorStatus,
+				ResponseText: target.ResponseText,
+			}))
+		case "openai":
+			p, err := provider.NewOpenAICompatible(provider.OpenAIConfig{
+				Name:    name,
+				BaseURL: target.BaseURL,
+				APIKey:  target.APIKey,
+				Model:   target.Model,
+			})
+			if err != nil {
+				return nil, err
+			}
+			providers = append(providers, p)
+		default:
+			return nil, fmt.Errorf("unsupported provider type %q for target %q", target.Type, name)
+		}
+	}
+	return providers, nil
 }

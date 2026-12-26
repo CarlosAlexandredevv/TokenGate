@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 )
 
 const (
@@ -24,6 +26,17 @@ const (
 
 // MockTargetConfig holds per-target overrides for a named mock provider in FallbackChain.
 type MockTargetConfig struct {
+	Latency      time.Duration
+	ErrorStatus  int
+	ResponseText string
+}
+
+// TargetConfig holds per-target provider configuration for a named entry in FallbackChain.
+type TargetConfig struct {
+	Type         string
+	BaseURL      string
+	APIKey       string
+	Model        string
 	Latency      time.Duration
 	ErrorStatus  int
 	ResponseText string
@@ -47,6 +60,7 @@ type Config struct {
 	CBHalfOpenMaxProbes int
 	CBProbeLease        time.Duration
 	MockTargets         map[string]MockTargetConfig
+	Targets             map[string]TargetConfig
 }
 
 // Load reads and validates configuration from process environment variables.
@@ -137,7 +151,7 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, fmt.Errorf("invalid CB_PROBE_LEASE %s: must be greater than ATTEMPT_TIMEOUT %s", cbProbeLease, attemptTimeout)
 	}
 
-	mockTargets, err := parseMockTargets(lookup, fallbackChain, mockLatency, mockErrorStatus, trimmedMockResponseText)
+	targets, mockTargets, err := parseTargets(lookup, fallbackChain, mockLatency, mockErrorStatus, trimmedMockResponseText)
 	if err != nil {
 		return Config{}, err
 	}
@@ -159,6 +173,7 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		CBHalfOpenMaxProbes: cbHalfOpenMaxProbes,
 		CBProbeLease:        cbProbeLease,
 		MockTargets:         mockTargets,
+		Targets:             targets,
 	}, nil
 }
 
@@ -275,29 +290,66 @@ func isValidTargetName(name string) bool {
 	return len(name) > 0
 }
 
-func parseMockTargets(lookup func(string) (string, bool), chain []string, defaultLatency time.Duration, defaultStatus int, defaultText string) (map[string]MockTargetConfig, error) {
-	targets := make(map[string]MockTargetConfig, len(chain))
+func parseTargets(lookup func(string) (string, bool), chain []string, defaultLatency time.Duration, defaultStatus int, defaultText string) (map[string]TargetConfig, map[string]MockTargetConfig, error) {
+	targets := make(map[string]TargetConfig, len(chain))
+	mockTargets := make(map[string]MockTargetConfig, len(chain))
 	for _, name := range chain {
 		prefix := "FALLBACK_TARGET_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_"
-		lat, err := parseDuration(lookup, prefix+"LATENCY", defaultLatency, true)
-		if err != nil {
-			return nil, err
+
+		targetType := "mock"
+		if rawType, ok := lookup(prefix + "TYPE"); ok && strings.TrimSpace(rawType) != "" {
+			targetType = strings.ToLower(strings.TrimSpace(rawType))
 		}
-		status, err := parseErrorStatus(lookup, prefix+"ERROR_STATUS", defaultStatus)
-		if err != nil {
-			return nil, err
-		}
-		text := defaultText
-		if raw, ok := lookup(prefix + "RESPONSE_TEXT"); ok && strings.TrimSpace(raw) != "" {
-			text = strings.TrimSpace(raw)
-		}
-		targets[name] = MockTargetConfig{
-			Latency:      lat,
-			ErrorStatus:  status,
-			ResponseText: text,
+
+		switch targetType {
+		case "mock":
+			lat, err := parseDuration(lookup, prefix+"LATENCY", defaultLatency, true)
+			if err != nil {
+				return nil, nil, err
+			}
+			status, err := parseErrorStatus(lookup, prefix+"ERROR_STATUS", defaultStatus)
+			if err != nil {
+				return nil, nil, err
+			}
+			text := defaultText
+			if raw, ok := lookup(prefix + "RESPONSE_TEXT"); ok && strings.TrimSpace(raw) != "" {
+				text = strings.TrimSpace(raw)
+			}
+			mockTargets[name] = MockTargetConfig{
+				Latency:      lat,
+				ErrorStatus:  status,
+				ResponseText: text,
+			}
+			targets[name] = TargetConfig{
+				Type:         "mock",
+				Latency:      lat,
+				ErrorStatus:  status,
+				ResponseText: text,
+			}
+
+		case "openai":
+			apiKey, err := parseRequiredSecret(lookup, prefix+"API_KEY")
+			if err != nil {
+				return nil, nil, err
+			}
+			rawBaseURL, _ := lookup(prefix + "BASE_URL")
+			baseURL, err := provider.NormalizeOpenAIBaseURL(rawBaseURL)
+			if err != nil {
+				return nil, nil, fmt.Errorf("invalid %s: %w", prefix+"BASE_URL", err)
+			}
+			model, _ := lookup(prefix + "MODEL")
+			targets[name] = TargetConfig{
+				Type:    "openai",
+				BaseURL: baseURL,
+				APIKey:  apiKey,
+				Model:   strings.TrimSpace(model),
+			}
+
+		default:
+			return nil, nil, fmt.Errorf("invalid %s: must be mock or openai", prefix+"TYPE")
 		}
 	}
-	return targets, nil
+	return targets, mockTargets, nil
 }
 
 func parseRequiredURL(lookup func(string) (string, bool), key string, allowedSchemes ...string) (string, error) {
