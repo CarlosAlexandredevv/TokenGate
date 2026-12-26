@@ -1,0 +1,82 @@
+package store
+
+import (
+	"context"
+	"net"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestCFG01StoreOpenRedactsURLAndFailsOnUnreachableDB(t *testing.T) {
+	t.Run("CFG-01 invalid DATABASE_URL error never leaks secret", func(t *testing.T) {
+		secret := "SUPERSECRET_PG_PASS"
+		rawURL := "not-a-valid-url://" + secret + "@db.local:5432/app"
+		_, err := Open(context.Background(), rawURL)
+		if err == nil {
+			t.Fatal("expected error for invalid DATABASE_URL, got nil")
+		}
+		if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), rawURL) {
+			t.Errorf("error leaked credentials: %q", err.Error())
+		}
+	})
+
+	t.Run("CFG-01 unreachable PostgreSQL fails Open cleanly without leaking URL", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		addr := ln.Addr().String()
+		_ = ln.Close()
+
+		secret := "UNREACHABLE_SECRET"
+		rawURL := "postgres://user:" + secret + "@" + addr + "/tokengate?sslmode=disable"
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		_, err = Open(ctx, rawURL)
+		if err == nil {
+			t.Fatal("expected error for unreachable database, got nil")
+		}
+		if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), rawURL) {
+			t.Errorf("error leaked credentials: %q", err.Error())
+		}
+	})
+
+	t.Run("CFG-01 embedded migrations load sorted sql files", func(t *testing.T) {
+		files, err := loadMigrations()
+		if err != nil {
+			t.Fatalf("loadMigrations: %v", err)
+		}
+		if len(files) == 0 {
+			t.Fatal("expected at least one embedded migration")
+		}
+		if files[0].version != "001_create_api_keys.sql" {
+			t.Errorf("first migration = %q, want 001_create_api_keys.sql", files[0].version)
+		}
+		if !strings.Contains(files[0].sql, "key_hash       TEXT NOT NULL UNIQUE") {
+			t.Errorf("migration missing UNIQUE constraint on key_hash:\n%s", files[0].sql)
+		}
+	})
+
+	if dsn := os.Getenv("TEST_DATABASE_URL"); dsn != "" {
+		t.Run("CFG-01 Migrate is idempotent against live PostgreSQL", func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			pool, err := Open(ctx, dsn)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer pool.Close()
+
+			if err := Migrate(ctx, pool); err != nil {
+				t.Fatalf("first Migrate: %v", err)
+			}
+			if err := Migrate(ctx, pool); err != nil {
+				t.Fatalf("second Migrate: %v", err)
+			}
+		})
+	}
+}

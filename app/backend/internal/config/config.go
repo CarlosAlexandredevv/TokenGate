@@ -36,6 +36,7 @@ type Config struct {
 	ShutdownTimeout     time.Duration
 	DatabaseURL         string
 	RedisURL            string
+	AdminAPIKey         string
 	MockLatency         time.Duration
 	MockErrorStatus     int
 	MockResponseText    string
@@ -77,6 +78,11 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 	}
 
 	redisURL, err := parseRequiredURL(lookup, "REDIS_URL", "redis://", "rediss://")
+	if err != nil {
+		return Config{}, err
+	}
+
+	adminAPIKey, err := parseRequiredSecret(lookup, "ADMIN_API_KEY")
 	if err != nil {
 		return Config{}, err
 	}
@@ -142,6 +148,7 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		ShutdownTimeout:     shutdownTimeout,
 		DatabaseURL:         dbURL,
 		RedisURL:            redisURL,
+		AdminAPIKey:         adminAPIKey,
 		MockLatency:         mockLatency,
 		MockErrorStatus:     mockErrorStatus,
 		MockResponseText:    trimmedMockResponseText,
@@ -306,4 +313,13 @@ func parseRequiredURL(lookup func(string) (string, bool), key string, allowedSch
 		}
 	}
 	return "", fmt.Errorf("invalid %s: must start with one of %s", key, strings.Join(allowedSchemes, ", "))
+}
+
+func parseRequiredSecret(lookup func(string) (string, bool), key string) (string, error) {
+	raw, ok := lookup(key)
+	val := strings.TrimSpace(raw)
+	if !ok || val == "" {
+		return "", fmt.Errorf("missing required environment variable %s", key)
+	}
+	return val, nil
 }

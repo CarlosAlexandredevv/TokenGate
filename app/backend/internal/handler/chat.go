@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 )
@@ -35,25 +36,41 @@ type errorBody struct {
 func handleChatCompletions(exec *fallback.Executor) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		reqID := resolveRequestID(r.Header.Get("X-Request-Id"))
-		w.Header().Set("X-Request-Id", reqID)
+		reqID := w.Header().Get("X-Request-Id")
+		if reqID == "" {
+			reqID = resolveRequestID(r.Header.Get("X-Request-Id"))
+			w.Header().Set("X-Request-Id", reqID)
+		}
+
+		keyRec, ok := apiKeyFromContext(r.Context())
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "missing api key context")
+			logAuthRejection(reqID, http.StatusUnauthorized, "authentication_error", "invalid_api_key", apikey.Record{})
+			return
+		}
 
 		req, err := decodeChatRequest(w, r)
 		if err != nil {
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(err, &maxBytesErr) {
 				writeError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "request body exceeds 1 MiB limit")
-				logChatRequest(reqID, "", "", http.StatusRequestEntityTooLarge, time.Since(start), provider.Usage{}, 0, 0, "invalid_request_error", "request_too_large")
+				logChatRequest(reqID, keyRec, "", "", http.StatusRequestEntityTooLarge, time.Since(start), provider.Usage{}, 0, 0, "invalid_request_error", "request_too_large")
 				return
 			}
 			writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_json", err.Error())
-			logChatRequest(reqID, "", "", http.StatusBadRequest, time.Since(start), provider.Usage{}, 0, 0, "invalid_request_error", "invalid_json")
+			logChatRequest(reqID, keyRec, "", "", http.StatusBadRequest, time.Since(start), provider.Usage{}, 0, 0, "invalid_request_error", "invalid_json")
 			return
 		}
 
 		if err := validateChatRequest(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())
-			logChatRequest(reqID, "", req.Model, http.StatusBadRequest, time.Since(start), provider.Usage{}, 0, 0, "invalid_request_error", "invalid_request")
+			logChatRequest(reqID, keyRec, "", req.Model, http.StatusBadRequest, time.Since(start), provider.Usage{}, 0, 0, "invalid_request_error", "invalid_request")
+			return
+		}
+
+		if !apikey.AllowsModel(keyRec.AllowedModels, req.Model) {
+			writeError(w, http.StatusForbidden, "permission_error", "model_not_allowed", "api key is not permitted to use the requested model")
+			logChatRequest(reqID, keyRec, "", req.Model, http.StatusForbidden, time.Since(start), provider.Usage{}, 0, 0, "permission_error", "model_not_allowed")
 			return
 		}
 
@@ -74,26 +91,26 @@ func handleChatCompletions(exec *fallback.Executor) http.HandlerFunc {
 
 			if errors.Is(err, fallback.ErrAllProvidersUnavailable) {
 				writeError(w, http.StatusServiceUnavailable, "server_error", "all_providers_unavailable", "all upstream providers are unavailable")
-				logChatRequest(reqID, providerName, req.Model, http.StatusServiceUnavailable, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "server_error", "all_providers_unavailable")
+				logChatRequest(reqID, keyRec, providerName, req.Model, http.StatusServiceUnavailable, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "server_error", "all_providers_unavailable")
 				return
 			}
 			if errors.Is(err, context.Canceled) && errors.Is(r.Context().Err(), context.Canceled) {
-				logChatRequest(reqID, providerName, req.Model, 0, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "client_closed", "request_canceled")
+				logChatRequest(reqID, keyRec, providerName, req.Model, 0, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "client_closed", "request_canceled")
 				return
 			}
 			if errors.Is(err, context.DeadlineExceeded) {
 				writeError(w, http.StatusGatewayTimeout, "timeout_error", "upstream_timeout", "upstream provider timed out")
-				logChatRequest(reqID, providerName, req.Model, http.StatusGatewayTimeout, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "timeout_error", "upstream_timeout")
+				logChatRequest(reqID, keyRec, providerName, req.Model, http.StatusGatewayTimeout, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "timeout_error", "upstream_timeout")
 				return
 			}
 			var provErr *provider.Error
 			if errors.As(err, &provErr) {
 				writeError(w, provErr.StatusCode, provErr.Type, provErr.Code, provErr.Message)
-				logChatRequest(reqID, providerName, req.Model, provErr.StatusCode, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, provErr.Type, provErr.Code)
+				logChatRequest(reqID, keyRec, providerName, req.Model, provErr.StatusCode, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, provErr.Type, provErr.Code)
 				return
 			}
 			writeError(w, http.StatusBadGateway, "server_error", "upstream_error", "upstream provider error")
-			logChatRequest(reqID, providerName, req.Model, http.StatusBadGateway, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "server_error", "upstream_error")
+			logChatRequest(reqID, keyRec, providerName, req.Model, http.StatusBadGateway, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "server_error", "upstream_error")
 			return
 		}
 
@@ -101,28 +118,35 @@ func handleChatCompletions(exec *fallback.Executor) http.HandlerFunc {
 		w.Header().Set("X-Gateway-Model", req.Model)
 		w.Header().Set("X-Gateway-Fallback-Count", strconv.Itoa(res.FallbackCount))
 		writeJSON(w, http.StatusOK, res.Response)
-		logChatRequest(reqID, res.Provider, req.Model, http.StatusOK, time.Since(start), res.Response.Usage, res.FallbackCount, res.SkippedOpenCount, "", "")
+		logChatRequest(reqID, keyRec, res.Provider, req.Model, http.StatusOK, time.Since(start), res.Response.Usage, res.FallbackCount, res.SkippedOpenCount, "", "")
 	}
 }
 
 func decodeChatRequest(w http.ResponseWriter, r *http.Request) (provider.ChatRequest, error) {
+	var req provider.ChatRequest
+	if err := decodeStrictJSON(w, r, &req); err != nil {
+		return provider.ChatRequest{}, err
+	}
+	return req, nil
+}
+
+func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 	dec := json.NewDecoder(r.Body)
 
-	var req provider.ChatRequest
-	if err := dec.Decode(&req); err != nil {
-		return provider.ChatRequest{}, err
+	if err := dec.Decode(dst); err != nil {
+		return err
 	}
 
 	var trailing any
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		if err != nil {
-			return provider.ChatRequest{}, err
+			return err
 		}
-		return provider.ChatRequest{}, errors.New("request body must contain a single JSON object")
+		return errors.New("request body must contain a single JSON object")
 	}
 
-	return req, nil
+	return nil
 }
 
 func validateChatRequest(req *provider.ChatRequest) error {
@@ -189,7 +213,7 @@ func writeError(w http.ResponseWriter, status int, errType, code, message string
 	})
 }
 
-func logChatRequest(reqID, providerName, model string, status int, latency time.Duration, usage provider.Usage, fallbackCount, skippedOpenCount int, errType, errCode string) {
+func logChatRequest(reqID string, keyRec apikey.Record, providerName, model string, status int, latency time.Duration, usage provider.Usage, fallbackCount, skippedOpenCount int, errType, errCode string) {
 	attrs := []any{
 		"request_id", reqID,
 		"provider", providerName,
@@ -200,6 +224,9 @@ func logChatRequest(reqID, providerName, model string, status int, latency time.
 		"completion_tokens", usage.CompletionTokens,
 		"fallback_count", fallbackCount,
 		"skipped_open_count", skippedOpenCount,
+	}
+	if keyRec.ID != "" {
+		attrs = append(attrs, "tenant_id", keyRec.TenantID, "key_id", keyRec.ID, "key_prefix", keyRec.KeyPrefix)
 	}
 	if errType != "" {
 		attrs = append(attrs, "error_type", errType, "error_code", errCode)
