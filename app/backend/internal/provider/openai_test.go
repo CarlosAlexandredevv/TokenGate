@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestOpenAICompatible(t *testing.T) {
@@ -377,6 +378,221 @@ func TestOpenAICompatible(t *testing.T) {
 		}
 		if strings.Contains(pe2.Message, "RAW_HTML_ERROR") {
 			t.Errorf("non-JSON 4xx leaked raw body: %q", pe2.Message)
+		}
+	})
+
+	t.Run("OAI-12 truncates 4xx error messages on a UTF-8 rune boundary within 256 bytes", func(t *testing.T) {
+		// 255 ASCII bytes + 'é' (2 bytes) is 257 bytes; a naive 256-byte slice
+		// would keep only the first byte of 'é' (0xc3) and emit invalid UTF-8.
+		msg := strings.Repeat("a", 255) + "é"
+		if len(msg) != 257 {
+			t.Fatalf("fixture len = %d, want 257", len(msg))
+		}
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]string{"message": msg},
+			})
+		}))
+		defer srv.Close()
+
+		p, err := NewOpenAICompatible(OpenAIConfig{BaseURL: srv.URL, APIKey: testKey})
+		if err != nil {
+			t.Fatalf("NewOpenAICompatible: %v", err)
+		}
+
+		_, err = p.ChatCompletion(context.Background(), ChatRequest{Model: "m", Messages: []Message{{Role: "user", Content: "hi"}}})
+		var pe *Error
+		if !errors.As(err, &pe) {
+			t.Fatalf("expected *Error, got %v", err)
+		}
+		if !utf8.ValidString(pe.Message) {
+			t.Errorf("truncated message is not valid UTF-8: %q (len=%d)", pe.Message, len(pe.Message))
+		}
+		if len(pe.Message) > maxErrorMessageBytes {
+			t.Errorf("message len = %d, want <= %d", len(pe.Message), maxErrorMessageBytes)
+		}
+		if pe.Message != strings.Repeat("a", 255) {
+			t.Errorf("message = %q (len=%d), want 255 ASCII bytes without a split rune", pe.Message, len(pe.Message))
+		}
+	})
+
+	t.Run("OAI-13 caps oversized upstream error.type and error.code on 4xx and 429", func(t *testing.T) {
+		longType := strings.Repeat("t", 5000)
+		longCode := strings.Repeat("c", 5000)
+
+		t.Run("400", func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": map[string]string{
+						"message": "bad request",
+						"type":    longType,
+						"code":    longCode,
+					},
+				})
+			}))
+			defer srv.Close()
+
+			p, err := NewOpenAICompatible(OpenAIConfig{BaseURL: srv.URL, APIKey: testKey})
+			if err != nil {
+				t.Fatalf("NewOpenAICompatible: %v", err)
+			}
+
+			_, err = p.ChatCompletion(context.Background(), ChatRequest{Model: "m", Messages: []Message{{Role: "user", Content: "hi"}}})
+			var pe *Error
+			if !errors.As(err, &pe) {
+				t.Fatalf("expected *Error, got %v", err)
+			}
+			if pe.StatusCode != http.StatusBadRequest {
+				t.Errorf("status = %d, want 400", pe.StatusCode)
+			}
+			if len(pe.Type) > maxErrorFieldBytes {
+				t.Errorf("type len = %d, want <= %d", len(pe.Type), maxErrorFieldBytes)
+			}
+			if len(pe.Code) > maxErrorFieldBytes {
+				t.Errorf("code len = %d, want <= %d", len(pe.Code), maxErrorFieldBytes)
+			}
+			if !utf8.ValidString(pe.Type) || !utf8.ValidString(pe.Code) {
+				t.Errorf("type/code not valid UTF-8: type=%q code=%q", pe.Type, pe.Code)
+			}
+			if pe.Type == longType || pe.Code == longCode {
+				t.Errorf("oversized type/code passed through uncapped: typeLen=%d codeLen=%d", len(pe.Type), len(pe.Code))
+			}
+		})
+
+		t.Run("429", func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": map[string]string{
+						"message": "slow down",
+						"code":    longCode,
+					},
+				})
+			}))
+			defer srv.Close()
+
+			p, err := NewOpenAICompatible(OpenAIConfig{BaseURL: srv.URL, APIKey: testKey})
+			if err != nil {
+				t.Fatalf("NewOpenAICompatible: %v", err)
+			}
+
+			_, err = p.ChatCompletion(context.Background(), ChatRequest{Model: "m", Messages: []Message{{Role: "user", Content: "hi"}}})
+			var pe *Error
+			if !errors.As(err, &pe) {
+				t.Fatalf("expected *Error, got %v", err)
+			}
+			if pe.StatusCode != http.StatusTooManyRequests || pe.Type != "rate_limit_error" {
+				t.Errorf("got %+v, want 429/rate_limit_error", pe)
+			}
+			if len(pe.Code) > maxErrorFieldBytes {
+				t.Errorf("429 code len = %d, want <= %d", len(pe.Code), maxErrorFieldBytes)
+			}
+			if pe.Code == longCode {
+				t.Errorf("oversized 429 code passed through uncapped: len=%d", len(pe.Code))
+			}
+		})
+
+		t.Run("utf8 boundary", func(t *testing.T) {
+			// Same 255+'é' boundary as messages, applied to type and code.
+			field := strings.Repeat("a", 255) + "é"
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": map[string]string{
+						"message": "bad request",
+						"type":    field,
+						"code":    field,
+					},
+				})
+			}))
+			defer srv.Close()
+
+			p, err := NewOpenAICompatible(OpenAIConfig{BaseURL: srv.URL, APIKey: testKey})
+			if err != nil {
+				t.Fatalf("NewOpenAICompatible: %v", err)
+			}
+
+			_, err = p.ChatCompletion(context.Background(), ChatRequest{Model: "m", Messages: []Message{{Role: "user", Content: "hi"}}})
+			var pe *Error
+			if !errors.As(err, &pe) {
+				t.Fatalf("expected *Error, got %v", err)
+			}
+			want := strings.Repeat("a", 255)
+			if pe.Type != want || pe.Code != want {
+				t.Errorf("type/code = %q / %q, want rune-safe 255-byte prefix", pe.Type, pe.Code)
+			}
+			if !utf8.ValidString(pe.Type) || !utf8.ValidString(pe.Code) {
+				t.Errorf("truncated type/code not valid UTF-8")
+			}
+		})
+	})
+
+	t.Run("OAI-14 drops 4xx error fields that contain a case-variant of the API key", func(t *testing.T) {
+		casedKey := strings.ToUpper(testKey)
+		if casedKey == testKey {
+			t.Fatal("test fixture key must have letters so casing can vary")
+		}
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]string{
+					"message": "echoed " + casedKey,
+					"type":    "bad " + casedKey,
+					"code":    "code " + casedKey,
+				},
+			})
+		}))
+		defer srv.Close()
+
+		p, err := NewOpenAICompatible(OpenAIConfig{BaseURL: srv.URL, APIKey: testKey})
+		if err != nil {
+			t.Fatalf("NewOpenAICompatible: %v", err)
+		}
+
+		_, err = p.ChatCompletion(context.Background(), ChatRequest{Model: "gpt-4o-mini", Messages: []Message{{Role: "user", Content: "hi"}}})
+		var pe *Error
+		if !errors.As(err, &pe) {
+			t.Fatalf("expected *Error, got %v", err)
+		}
+		if strings.Contains(strings.ToLower(pe.Message), strings.ToLower(testKey)) ||
+			strings.Contains(strings.ToLower(pe.Type), strings.ToLower(testKey)) ||
+			strings.Contains(strings.ToLower(pe.Code), strings.ToLower(testKey)) ||
+			strings.Contains(strings.ToLower(err.Error()), strings.ToLower(testKey)) {
+			t.Errorf("case-variant api key leaked: type=%q code=%q message=%q err=%q", pe.Type, pe.Code, pe.Message, err.Error())
+		}
+		if pe.Type != "invalid_request_error" || pe.Code != "invalid_request" {
+			t.Errorf("got type/code %q/%q, want defaults after dropping leaked fields", pe.Type, pe.Code)
+		}
+		if pe.Message != "upstream provider error (status 400)" {
+			t.Errorf("message = %q, want generic fallback after dropping leaked message", pe.Message)
+		}
+
+		rateSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]string{"code": "quota " + casedKey},
+			})
+		}))
+		defer rateSrv.Close()
+
+		p2, err := NewOpenAICompatible(OpenAIConfig{BaseURL: rateSrv.URL, APIKey: testKey})
+		if err != nil {
+			t.Fatalf("NewOpenAICompatible: %v", err)
+		}
+		_, err = p2.ChatCompletion(context.Background(), ChatRequest{Model: "gpt-4o-mini", Messages: []Message{{Role: "user", Content: "hi"}}})
+		var pe2 *Error
+		if !errors.As(err, &pe2) {
+			t.Fatalf("expected *Error, got %v", err)
+		}
+		if pe2.Code != "rate_limit_exceeded" {
+			t.Errorf("429 code = %q, want default after dropping case-variant key", pe2.Code)
+		}
+		if strings.Contains(strings.ToLower(err.Error()), strings.ToLower(testKey)) {
+			t.Errorf("429 error leaked case-variant api key: %q", err.Error())
 		}
 	})
 }
