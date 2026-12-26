@@ -121,6 +121,7 @@ Only defaults not explicitly settled by user answers are listed below for confir
 
 **Run provider**: `cd app/backend && go test -v ./internal/provider`
 **Run config**: `cd app/backend && go test -v ./internal/config`
+**Run gateway**: `cd app/backend && go test -v ./cmd/gateway`
 **Run fallback**: `cd app/backend && go test -v ./internal/fallback`
 **Run handler**: `cd app/backend && go test -v ./internal/handler`
 **Build**: `cd app/backend && go build ./...`

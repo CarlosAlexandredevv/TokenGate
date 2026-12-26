@@ -96,7 +96,7 @@ TokenGate/
 - [x] Local infrastructure (`docker-compose.yml` with PostgreSQL and Redis) & config loader
 - [x] Virtual API keys (hashing, scopes, revocation)
 - [x] `POST /v1/chat/completions` + Mock Provider
-- [ ] First real provider adapter
+- [x] First real provider adapter
 - [x] Fallback chains & Redis-backed circuit breaker
 - [x] Resilience tests (`CLOSED` -> `OPEN` -> `HALF-OPEN` -> `CLOSED`, fallback behavior)
 
