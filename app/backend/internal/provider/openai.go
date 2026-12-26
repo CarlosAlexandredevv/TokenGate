@@ -10,12 +10,14 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
 	DefaultOpenAIBaseURL     = "https://api.openai.com/v1"
 	maxUpstreamResponseBytes = 4 << 20 // 4 MiB
 	maxErrorMessageBytes     = 256
+	maxErrorFieldBytes       = 256 // type and code
 )
 
 // OpenAIConfig configures an OpenAI-compatible HTTP provider adapter.
@@ -219,7 +221,7 @@ func (o *OpenAICompatible) ChatCompletion(ctx context.Context, req ChatRequest) 
 		code := "rate_limit_exceeded"
 		var env upstreamErrorEnvelope
 		if json.Unmarshal(body, &env) == nil {
-			if c := strings.TrimSpace(env.Error.Code); c != "" && !strings.Contains(c, o.apiKey) {
+			if c, ok := sanitizeUpstreamErrorField(env.Error.Code, o.apiKey, maxErrorFieldBytes); ok {
 				code = c
 			}
 		}
@@ -258,16 +260,13 @@ func (o *OpenAICompatible) clientErrorFromBody(status int, body []byte) *Error {
 
 	var env upstreamErrorEnvelope
 	if json.Unmarshal(body, &env) == nil {
-		if t := strings.TrimSpace(env.Error.Type); t != "" && !strings.Contains(t, o.apiKey) {
+		if t, ok := sanitizeUpstreamErrorField(env.Error.Type, o.apiKey, maxErrorFieldBytes); ok {
 			errType = t
 		}
-		if c := strings.TrimSpace(env.Error.Code); c != "" && !strings.Contains(c, o.apiKey) {
+		if c, ok := sanitizeUpstreamErrorField(env.Error.Code, o.apiKey, maxErrorFieldBytes); ok {
 			errCode = c
 		}
-		if m := strings.TrimSpace(env.Error.Message); m != "" && !strings.Contains(m, o.apiKey) {
-			if len(m) > maxErrorMessageBytes {
-				m = m[:maxErrorMessageBytes]
-			}
+		if m, ok := sanitizeUpstreamErrorField(env.Error.Message, o.apiKey, maxErrorMessageBytes); ok {
 			msg = m
 		}
 	}
@@ -278,4 +277,35 @@ func (o *OpenAICompatible) clientErrorFromBody(status int, body []byte) *Error {
 		Code:       errCode,
 		Message:    msg,
 	}
+}
+
+// sanitizeUpstreamErrorField trims value, drops it when it contains the provider
+// API key (case-insensitive), and truncates to maxBytes on a UTF-8 rune boundary.
+func sanitizeUpstreamErrorField(value, apiKey string, maxBytes int) (string, bool) {
+	v := strings.TrimSpace(value)
+	if v == "" || containsAPIKey(v, apiKey) {
+		return "", false
+	}
+	return truncateUTF8Bytes(v, maxBytes), true
+}
+
+func containsAPIKey(s, apiKey string) bool {
+	if apiKey == "" {
+		return false
+	}
+	return strings.Contains(strings.ToLower(s), strings.ToLower(apiKey))
+}
+
+// truncateUTF8Bytes caps s at maxBytes without splitting a multi-byte rune.
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+		maxBytes--
+	}
+	return s[:maxBytes]
 }
