@@ -234,6 +234,12 @@ func TestOBS01LogsIdentityWithoutSecrets(t *testing.T) {
 			t.Fatalf("decode created response: %v", err)
 		}
 
+		// 5. Revoke path containing a secret key or admin token (unauth 401 and auth 404)
+		pathSecret := "sk-gw-SUPERSECRETKEYVALUE1234567890"
+		mux.ServeHTTP(httptest.NewRecorder(), newAdminReq(http.MethodPost, "/admin/keys/"+pathSecret+"/revoke", "", ""))
+		mux.ServeHTTP(httptest.NewRecorder(), newAdminReq(http.MethodPost, "/admin/keys/"+pathSecret+"/revoke", "", "Bearer "+testAdminKey))
+		mux.ServeHTTP(httptest.NewRecorder(), newAdminReq(http.MethodPost, "/admin/keys/"+testAdminKey+"/revoke", "", ""))
+
 		logs := logBuf.String()
 		for _, want := range []string{`"tenant_id":"tenant-1"`, `"key_id":"key-test-1"`, `"key_prefix":"` + testKeyPrefix + `"`} {
 			if !strings.Contains(logs, want) {
@@ -241,7 +247,7 @@ func TestOBS01LogsIdentityWithoutSecrets(t *testing.T) {
 			}
 		}
 
-		for _, secret := range []string{testAPIKey, seed.KeyHash, badKey, apikey.Hash(badKey), testAdminKey, badAdmin, created.APIKey} {
+		for _, secret := range []string{testAPIKey, seed.KeyHash, badKey, apikey.Hash(badKey), testAdminKey, badAdmin, created.APIKey, pathSecret} {
 			if strings.Contains(logs, secret) {
 				t.Errorf("OBS-01 log leaked secret %q: %s", secret, logs)
 			}

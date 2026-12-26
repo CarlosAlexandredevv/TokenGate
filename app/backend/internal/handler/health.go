@@ -36,9 +36,9 @@ func NewMux(exec *fallback.Executor, keys apikey.Store, adminAPIKey string, opts
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealth)
 	mux.HandleFunc("POST /v1/chat/completions", requireAPIKey(keys, cfg.clock, handleChatCompletions(exec)))
-	mux.HandleFunc("POST /admin/keys", requireAdminKey(adminAPIKey, handleCreateAPIKey(keys, cfg.clock)))
-	mux.HandleFunc("GET /admin/keys", requireAdminKey(adminAPIKey, handleListAPIKeys(keys)))
-	mux.HandleFunc("POST /admin/keys/{id}/revoke", requireAdminKey(adminAPIKey, handleRevokeAPIKey(keys, cfg.clock)))
+	mux.HandleFunc("POST /admin/keys", requireAdminKey(adminAPIKey, "/admin/keys", handleCreateAPIKey(keys, cfg.clock)))
+	mux.HandleFunc("GET /admin/keys", requireAdminKey(adminAPIKey, "/admin/keys", handleListAPIKeys(keys)))
+	mux.HandleFunc("POST /admin/keys/{id}/revoke", requireAdminKey(adminAPIKey, "/admin/keys/{id}/revoke", handleRevokeAPIKey(keys, cfg.clock)))
 	return mux
 }
 

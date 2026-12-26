@@ -17,7 +17,7 @@ type createAPIKeyRequest struct {
 	ExpiresAt     *string  `json:"expires_at"`
 }
 
-func requireAdminKey(adminAPIKey string, next http.HandlerFunc) http.HandlerFunc {
+func requireAdminKey(adminAPIKey, route string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		reqID := resolveRequestID(r.Header.Get("X-Request-Id"))
 		w.Header().Set("X-Request-Id", reqID)
@@ -25,7 +25,7 @@ func requireAdminKey(adminAPIKey string, next http.HandlerFunc) http.HandlerFunc
 		token, ok := parseBearerToken(r.Header.Get("Authorization"))
 		if !ok || !apikey.ConstantTimeMatch(token, adminAPIKey) {
 			writeError(w, http.StatusUnauthorized, "authentication_error", "invalid_admin_key", "missing or invalid admin api key")
-			logAdminEvent(reqID, r.Method, r.URL.Path, http.StatusUnauthorized, "", "", "", "authentication_error", "invalid_admin_key")
+			logAdminEvent(reqID, r.Method, route, http.StatusUnauthorized, "", "", "", "authentication_error", "invalid_admin_key")
 			return
 		}
 
@@ -196,7 +196,7 @@ func handleRevokeAPIKey(keys apikey.Store, clock func() time.Time) http.HandlerF
 
 		if keys == nil {
 			writeError(w, http.StatusServiceUnavailable, "server_error", "storage_unavailable", "api key storage is unavailable")
-			logAdminEvent(reqID, r.Method, "/admin/keys/{id}/revoke", http.StatusServiceUnavailable, "", id, "", "server_error", "storage_unavailable")
+			logAdminEvent(reqID, r.Method, "/admin/keys/{id}/revoke", http.StatusServiceUnavailable, "", "", "", "server_error", "storage_unavailable")
 			return
 		}
 
@@ -204,11 +204,11 @@ func handleRevokeAPIKey(keys apikey.Store, clock func() time.Time) http.HandlerF
 		if err != nil {
 			if errors.Is(err, apikey.ErrNotFound) {
 				writeError(w, http.StatusNotFound, "invalid_request_error", "api_key_not_found", "api key not found")
-				logAdminEvent(reqID, r.Method, "/admin/keys/{id}/revoke", http.StatusNotFound, "", id, "", "invalid_request_error", "api_key_not_found")
+				logAdminEvent(reqID, r.Method, "/admin/keys/{id}/revoke", http.StatusNotFound, "", "", "", "invalid_request_error", "api_key_not_found")
 				return
 			}
 			writeError(w, http.StatusServiceUnavailable, "server_error", "storage_unavailable", "api key storage is unavailable")
-			logAdminEvent(reqID, r.Method, "/admin/keys/{id}/revoke", http.StatusServiceUnavailable, "", id, "", "server_error", "storage_unavailable")
+			logAdminEvent(reqID, r.Method, "/admin/keys/{id}/revoke", http.StatusServiceUnavailable, "", "", "", "server_error", "storage_unavailable")
 			return
 		}
 
