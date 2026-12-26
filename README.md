@@ -94,7 +94,7 @@ TokenGate/
 
 ### Phase 1 - Core Proxy
 - [x] Local infrastructure (`docker-compose.yml` with PostgreSQL and Redis) & config loader
-- [ ] Virtual API keys (hashing, scopes, revocation)
+- [x] Virtual API keys (hashing, scopes, revocation)
 - [x] `POST /v1/chat/completions` + Mock Provider
 - [ ] First real provider adapter
 - [x] Fallback chains & Redis-backed circuit breaker
