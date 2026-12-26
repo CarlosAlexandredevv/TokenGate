@@ -33,11 +33,10 @@ func NewMux(exec *fallback.Executor, keys apikey.Store, adminAPIKey string, opts
 			opt(&cfg)
 		}
 	}
-	_ = adminAPIKey
-
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealth)
 	mux.HandleFunc("POST /v1/chat/completions", requireAPIKey(keys, cfg.clock, handleChatCompletions(exec)))
+	mux.HandleFunc("POST /admin/keys", requireAdminKey(adminAPIKey, handleCreateAPIKey(keys, cfg.clock)))
 	return mux
 }
 

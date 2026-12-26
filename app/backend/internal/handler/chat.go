@@ -123,23 +123,30 @@ func handleChatCompletions(exec *fallback.Executor) http.HandlerFunc {
 }
 
 func decodeChatRequest(w http.ResponseWriter, r *http.Request) (provider.ChatRequest, error) {
+	var req provider.ChatRequest
+	if err := decodeStrictJSON(w, r, &req); err != nil {
+		return provider.ChatRequest{}, err
+	}
+	return req, nil
+}
+
+func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 	dec := json.NewDecoder(r.Body)
 
-	var req provider.ChatRequest
-	if err := dec.Decode(&req); err != nil {
-		return provider.ChatRequest{}, err
+	if err := dec.Decode(dst); err != nil {
+		return err
 	}
 
 	var trailing any
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		if err != nil {
-			return provider.ChatRequest{}, err
+			return err
 		}
-		return provider.ChatRequest{}, errors.New("request body must contain a single JSON object")
+		return errors.New("request body must contain a single JSON object")
 	}
 
-	return req, nil
+	return nil
 }
 
 func validateChatRequest(req *provider.ChatRequest) error {
