@@ -7,14 +7,249 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/breaker"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 )
+
+const (
+	testAdminKey  = "test-admin-secret"
+	testAPIKey    = "sk-gw-testvalidkey0123456789abcdef0123456789"
+	testKeyPrefix = "sk-gw-testva"
+)
+
+type memoryKeyStore struct {
+	mu       sync.Mutex
+	records  map[string]apikey.Record // keyed by ID
+	byHash   map[string]string        // key_hash -> ID
+	getErr   error
+	listErr  error
+	saveErr  error
+	revErr   error
+	getCalls int
+}
+
+func newMemoryKeyStore(seed ...apikey.Record) *memoryKeyStore {
+	s := &memoryKeyStore{
+		records: make(map[string]apikey.Record),
+		byHash:  make(map[string]string),
+	}
+	for _, rec := range seed {
+		s.records[rec.ID] = cloneRecord(rec)
+		s.byHash[rec.KeyHash] = rec.ID
+	}
+	return s
+}
+
+func cloneRecord(rec apikey.Record) apikey.Record {
+	cp := rec
+	if rec.AllowedModels != nil {
+		cp.AllowedModels = append([]string(nil), rec.AllowedModels...)
+	}
+	if rec.RevokedAt != nil {
+		t := *rec.RevokedAt
+		cp.RevokedAt = &t
+	}
+	if rec.ExpiresAt != nil {
+		t := *rec.ExpiresAt
+		cp.ExpiresAt = &t
+	}
+	return cp
+}
+
+func (s *memoryKeyStore) Create(_ context.Context, rec apikey.Record) (apikey.Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.saveErr != nil {
+		return apikey.Record{}, s.saveErr
+	}
+	if _, exists := s.byHash[rec.KeyHash]; exists {
+		return apikey.Record{}, apikey.ErrAlreadyExists
+	}
+	if rec.AllowedModels == nil {
+		rec.AllowedModels = []string{}
+	}
+	cp := cloneRecord(rec)
+	s.records[cp.ID] = cp
+	s.byHash[cp.KeyHash] = cp.ID
+	return cloneRecord(cp), nil
+}
+
+func (s *memoryKeyStore) GetByHash(_ context.Context, hash string) (apikey.Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.getCalls++
+	if s.getErr != nil {
+		return apikey.Record{}, s.getErr
+	}
+	id, ok := s.byHash[hash]
+	if !ok {
+		return apikey.Record{}, apikey.ErrNotFound
+	}
+	return cloneRecord(s.records[id]), nil
+}
+
+func (s *memoryKeyStore) List(_ context.Context, tenantID string) ([]apikey.Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	out := []apikey.Record{}
+	for _, rec := range s.records {
+		if tenantID != "" && rec.TenantID != tenantID {
+			continue
+		}
+		out = append(out, cloneRecord(rec))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out, nil
+}
+
+func (s *memoryKeyStore) Revoke(_ context.Context, id string, now time.Time) (apikey.Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revErr != nil {
+		return apikey.Record{}, s.revErr
+	}
+	rec, ok := s.records[id]
+	if !ok {
+		return apikey.Record{}, apikey.ErrNotFound
+	}
+	rec.Status = apikey.StatusRevoked
+	if rec.RevokedAt == nil {
+		t := now.UTC()
+		rec.RevokedAt = &t
+	}
+	s.records[id] = rec
+	return cloneRecord(rec), nil
+}
+
+func defaultSeedKey() apikey.Record {
+	return apikey.Record{
+		ID:            "key-test-1",
+		TenantID:      "tenant-1",
+		Name:          "default test key",
+		KeyPrefix:     testKeyPrefix,
+		KeyHash:       apikey.Hash(testAPIKey),
+		AllowedModels: []string{},
+		Status:        apikey.StatusActive,
+		CreatedAt:     time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC),
+	}
+}
+
+func newTestExecutor(t *testing.T, p provider.Provider) *fallback.Executor {
+	t.Helper()
+	exec, err := fallback.New(fallback.Config{AttemptTimeout: fallback.DefaultAttemptTimeout}, []provider.Provider{p}, nil)
+	if err != nil {
+		t.Fatalf("fallback.New: %v", err)
+	}
+	return exec
+}
+
+func newTestMux(p provider.Provider) *http.ServeMux {
+	exec, err := fallback.New(fallback.Config{AttemptTimeout: fallback.DefaultAttemptTimeout}, []provider.Provider{p}, nil)
+	if err != nil {
+		panic(err)
+	}
+	return NewMux(exec, newMemoryKeyStore(defaultSeedKey()), testAdminKey)
+}
+
+func newTestMuxWithExecutor(exec *fallback.Executor) *http.ServeMux {
+	return NewMux(exec, newMemoryKeyStore(defaultSeedKey()), testAdminKey)
+}
+
+func newAuthedChatReq(body string) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+testAPIKey)
+	return req
+}
+
+type countingProvider struct {
+	name  string
+	calls int
+	mu    sync.Mutex
+}
+
+func (c *countingProvider) Name() string { return c.name }
+func (c *countingProvider) ChatCompletion(_ context.Context, req provider.ChatRequest) (provider.ChatResponse, error) {
+	c.mu.Lock()
+	c.calls++
+	c.mu.Unlock()
+	return provider.ChatResponse{
+		ID:      "chatcmpl-test",
+		Object:  "chat.completion",
+		Model:   req.Model,
+		Choices: []provider.Choice{{Index: 0, Message: provider.Message{Role: "assistant", Content: "ok"}, FinishReason: "stop"}},
+	}, nil
+}
+
+func (c *countingProvider) callCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
+}
+
+func TestAUTH01AndAUTH02BearerAuthentication(t *testing.T) {
+	payload := `{"model":"mock-gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}`
+
+	t.Run("AUTH-01 rejects missing or malformed bearer header without calling upstream", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			header string
+		}{
+			{name: "missing header", header: ""},
+			{name: "wrong scheme", header: "Basic dXNlcjpwYXNz"},
+			{name: "empty token", header: "Bearer   "},
+			{name: "extra segment", header: "Bearer sk-gw-a sk-gw-b"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cp := &countingProvider{name: "mock"}
+				mux := NewMux(newTestExecutor(t, cp), newMemoryKeyStore(defaultSeedKey()), testAdminKey)
+				req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+				if tc.header != "" {
+					req.Header.Set("Authorization", tc.header)
+				}
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+
+				if rec.Code != http.StatusUnauthorized {
+					t.Fatalf("status = %d, want 401; body=%s", rec.Code, rec.Body.String())
+				}
+				assertErrorEnvelope(t, rec, "authentication_error", "invalid_api_key")
+				if cp.callCount() != 0 {
+					t.Errorf("upstream calls = %d, want 0", cp.callCount())
+				}
+			})
+		}
+	})
+
+	t.Run("AUTH-02 rejects unknown bearer key without calling upstream", func(t *testing.T) {
+		cp := &countingProvider{name: "mock"}
+		mux := NewMux(newTestExecutor(t, cp), newMemoryKeyStore(defaultSeedKey()), testAdminKey)
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer sk-gw-doesnotexist0000000000000000000")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401; body=%s", rec.Code, rec.Body.String())
+		}
+		assertErrorEnvelope(t, rec, "authentication_error", "invalid_api_key")
+		if cp.callCount() != 0 {
+			t.Errorf("upstream calls = %d, want 0", cp.callCount())
+		}
+	})
+}
 
 func TestChatCompletionsSuccessAndNoPIILog(t *testing.T) {
 	var logBuf bytes.Buffer
@@ -22,11 +257,11 @@ func TestChatCompletionsSuccessAndNoPIILog(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
-	mux := NewMux(provider.NewMock(provider.MockConfig{}))
+	mux := newTestMux(provider.NewMock(provider.MockConfig{}))
 	secret := "cpf-123.456.789-00-secret"
 	body := `{"model":"mock-gpt-4o-mini","messages":[{"role":"user","content":"` + secret + `"}]}`
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req := newAuthedChatReq(body)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 
@@ -72,11 +307,11 @@ func TestChatCompletionsSuccessAndNoPIILog(t *testing.T) {
 }
 
 func TestChatCompletionsRequestIDHandling(t *testing.T) {
-	mux := NewMux(provider.NewMock(provider.MockConfig{}))
+	mux := newTestMux(provider.NewMock(provider.MockConfig{}))
 	payload := `{"model":"mock","messages":[{"role":"user","content":"hi"}]}`
 
 	t.Run("reuses valid request id", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		req := newAuthedChatReq(payload)
 		req.Header.Set("X-Request-Id", "req_123.abc-XYZ")
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
@@ -87,7 +322,7 @@ func TestChatCompletionsRequestIDHandling(t *testing.T) {
 	})
 
 	t.Run("replaces unsafe request id", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		req := newAuthedChatReq(payload)
 		req.Header.Set("X-Request-Id", "bad id with spaces!")
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
@@ -100,7 +335,7 @@ func TestChatCompletionsRequestIDHandling(t *testing.T) {
 }
 
 func TestChatCompletionsValidationAndMethodErrors(t *testing.T) {
-	mux := NewMux(provider.NewMock(provider.MockConfig{}))
+	mux := newTestMux(provider.NewMock(provider.MockConfig{}))
 
 	t.Run("method not allowed", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/v1/chat/completions", nil)
@@ -114,7 +349,7 @@ func TestChatCompletionsValidationAndMethodErrors(t *testing.T) {
 
 	t.Run("body too large", func(t *testing.T) {
 		oversized := `{"model":"mock","messages":[{"role":"user","content":"` + strings.Repeat("a", maxRequestBodyBytes) + `"}]}`
-		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(oversized))
+		req := newAuthedChatReq(oversized)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 
@@ -139,7 +374,7 @@ func TestChatCompletionsValidationAndMethodErrors(t *testing.T) {
 
 	for _, tc := range invalidBodies {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(tc.body))
+			req := newAuthedChatReq(tc.body)
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, req)
 
@@ -166,8 +401,8 @@ func TestChatCompletionsProviderErrorsAndTimeout(t *testing.T) {
 		{status: 500, wantType: "server_error", wantCode: "provider_error"},
 	} {
 		t.Run(http.StatusText(tc.status), func(t *testing.T) {
-			mux := NewMux(provider.NewMock(provider.MockConfig{ErrorStatus: tc.status}))
-			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+			mux := newTestMux(provider.NewMock(provider.MockConfig{ErrorStatus: tc.status}))
+			req := newAuthedChatReq(payload)
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, req)
 
@@ -188,11 +423,11 @@ func TestChatCompletionsProviderErrorsAndTimeout(t *testing.T) {
 	}
 
 	t.Run("deadline exceeded returns 504", func(t *testing.T) {
-		mux := NewMux(provider.NewMock(provider.MockConfig{Latency: 5 * time.Second}))
+		mux := newTestMux(provider.NewMock(provider.MockConfig{Latency: 5 * time.Second}))
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		defer cancel()
 
-		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload)).WithContext(ctx)
+		req := newAuthedChatReq(payload).WithContext(ctx)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 
@@ -214,9 +449,9 @@ func TestChatCompletionsFallbackHeaders(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fallback.New: %v", err)
 		}
-		mux := NewMuxWithExecutor(exec)
+		mux := newTestMuxWithExecutor(exec)
 
-		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		req := newAuthedChatReq(payload)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 
@@ -242,9 +477,9 @@ func TestChatCompletionsFallbackHeaders(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fallback.New: %v", err)
 		}
-		mux := NewMuxWithExecutor(exec)
+		mux := newTestMuxWithExecutor(exec)
 
-		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		req := newAuthedChatReq(payload)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 
@@ -276,9 +511,9 @@ func TestChatCompletionsFallbackHeaders(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fallback.New: %v", err)
 		}
-		mux := NewMuxWithExecutor(exec)
+		mux := newTestMuxWithExecutor(exec)
 
-		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload)).WithContext(ctx)
+		req := newAuthedChatReq(payload).WithContext(ctx)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 
@@ -309,9 +544,9 @@ func TestChatCompletionsFallbackHeaders(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fallback.New: %v", err)
 		}
-		mux := NewMuxWithExecutor(exec)
+		mux := newTestMuxWithExecutor(exec)
 
-		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		req := newAuthedChatReq(payload)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 
@@ -349,9 +584,9 @@ func TestChatCompletionsFallbackHeaders(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fallback.New: %v", err)
 		}
-		mux := NewMuxWithExecutor(exec)
+		mux := newTestMuxWithExecutor(exec)
 
-		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		req := newAuthedChatReq(payload)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 
@@ -371,9 +606,9 @@ func TestChatCompletionsFallbackHeaders(t *testing.T) {
 	})
 
 	t.Run("FB-07 upstream context.Canceled while client active returns 502 not empty 200", func(t *testing.T) {
-		mux := NewMux(errProvider{name: "p1", err: context.Canceled})
+		mux := newTestMux(errProvider{name: "p1", err: context.Canceled})
 
-		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(payload))
+		req := newAuthedChatReq(payload)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 

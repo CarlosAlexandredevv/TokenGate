@@ -10,6 +10,14 @@
 - **Date**: 2026-12-25
 - **Status**: active
 
+### AD-002
+- **Decision**: Use `github.com/jackc/pgx/v5` (`pgxpool`) with embedded SQL migrations (`//go:embed`) applied idempotently at startup via `schema_migrations`.
+- **Reason**: Idiomatic, high-performance PostgreSQL driver with context propagation and pooling; embedded migrations keep local and CI startup self-contained with zero extra CLI tool (consistent with `docs/adr/0001-go-stdlib-first.md`).
+- **Trade-off**: Introduces a PostgreSQL driver dependency and a minimal startup migration runner instead of an external migration binary (`goose` / `golang-migrate`).
+- **Scope**: `app/backend/` PostgreSQL-backed components (virtual API keys, future tenants, dynamic routes, telemetry worker).
+- **Date**: 2026-12-25
+- **Status**: active
+
 ## Testing
 
 > From `AGENTS.md` and `.github/workflows/ci.yml` - confirmed by the user with tasks approval. Local Windows host has no `gcc`, so `-race` runs automatically when `gcc` is present (including Linux CI in `ci.yml`).
@@ -23,11 +31,11 @@
 
 ## Handoff
 
-- **Feature**: `docs/specs/003-fallback-and-circuit-breaker/`
+- **Feature**: `docs/specs/004-virtual-api-keys/`
 - **Phase / Slice**: Specify (awaiting spec approval)
-- **Completed**: none
-- **In-progress**: `docs/specs/003-fallback-and-circuit-breaker/spec.md`
+- **Completed**: `001`, `002`, `003` (PR #7 merged on `main`)
+- **In-progress**: `docs/specs/004-virtual-api-keys/spec.md`
 - **Next step**: Present `spec.md` for user approval, then proceed to Design and Tasks.
 - **Blockers**: none
-- **Uncommitted files**: `docs/specs/STATE.md`, `docs/specs/003-fallback-and-circuit-breaker/spec.md`
-- **Branch**: `main` (create feature branch before committing)
+- **Uncommitted files**: `docs/specs/STATE.md`, `docs/specs/004-virtual-api-keys/spec.md`
+- **Branch**: `feat/004-virtual-api-keys`

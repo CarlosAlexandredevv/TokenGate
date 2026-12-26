@@ -35,8 +35,11 @@ type errorBody struct {
 func handleChatCompletions(exec *fallback.Executor) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		reqID := resolveRequestID(r.Header.Get("X-Request-Id"))
-		w.Header().Set("X-Request-Id", reqID)
+		reqID := w.Header().Get("X-Request-Id")
+		if reqID == "" {
+			reqID = resolveRequestID(r.Header.Get("X-Request-Id"))
+			w.Header().Set("X-Request-Id", reqID)
+		}
 
 		req, err := decodeChatRequest(w, r)
 		if err != nil {

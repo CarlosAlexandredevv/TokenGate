@@ -3,25 +3,42 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
+	"time"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
-	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 )
 
-// NewMux wires all gateway HTTP routes using a single provider with no circuit breaker.
-func NewMux(p provider.Provider) *http.ServeMux {
-	exec, err := fallback.New(fallback.Config{AttemptTimeout: fallback.DefaultAttemptTimeout}, []provider.Provider{p}, nil)
-	if err != nil {
-		panic(err)
-	}
-	return NewMuxWithExecutor(exec)
+type muxConfig struct {
+	clock func() time.Time
 }
 
-// NewMuxWithExecutor wires all gateway HTTP routes using the provided fallback executor.
-func NewMuxWithExecutor(exec *fallback.Executor) *http.ServeMux {
+// Option customizes NewMux behavior (used for deterministic clocks in tests).
+type Option func(*muxConfig)
+
+// WithClock overrides the clock used for expiry checks and key timestamps.
+func WithClock(clock func() time.Time) Option {
+	return func(cfg *muxConfig) {
+		if clock != nil {
+			cfg.clock = clock
+		}
+	}
+}
+
+// NewMux wires all gateway HTTP routes with fail-closed virtual API key auth.
+func NewMux(exec *fallback.Executor, keys apikey.Store, adminAPIKey string, opts ...Option) *http.ServeMux {
+	cfg := muxConfig{clock: time.Now}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	_ = adminAPIKey
+	_ = cfg
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealth)
-	mux.HandleFunc("POST /v1/chat/completions", handleChatCompletions(exec))
+	mux.HandleFunc("POST /v1/chat/completions", requireAPIKey(keys, handleChatCompletions(exec)))
 	return mux
 }
 

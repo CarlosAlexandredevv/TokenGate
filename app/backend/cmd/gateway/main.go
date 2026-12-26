@@ -11,11 +11,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/breaker"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/config"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/handler"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/store"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -36,6 +38,21 @@ func run() error {
 		Level: cfg.LogLevel,
 	}))
 	slog.SetDefault(logger)
+
+	startupCtx, startupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer startupCancel()
+
+	pool, err := store.Open(startupCtx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	if err := store.Migrate(startupCtx, pool); err != nil {
+		return err
+	}
+
+	keyStore := apikey.NewPostgresStore(pool)
 
 	redisOpts, err := redis.ParseURL(cfg.RedisURL)
 	if err != nil {
@@ -80,7 +97,7 @@ func run() error {
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
-		Handler:           handler.NewMuxWithExecutor(exec),
+		Handler:           handler.NewMux(exec, keyStore, cfg.AdminAPIKey),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      writeTimeout,

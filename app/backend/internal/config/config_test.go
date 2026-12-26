@@ -16,8 +16,9 @@ func mapLookup(values map[string]string) func(string) (string, bool) {
 
 func baseEnv() map[string]string {
 	return map[string]string{
-		"DATABASE_URL": "postgres://tokengate:tokengate@localhost:5432/tokengate?sslmode=disable",
-		"REDIS_URL":    "redis://localhost:6379/0",
+		"DATABASE_URL":  "postgres://tokengate:tokengate@localhost:5432/tokengate?sslmode=disable",
+		"REDIS_URL":     "redis://localhost:6379/0",
+		"ADMIN_API_KEY": "test-admin-secret",
 	}
 }
 
@@ -54,6 +55,7 @@ func TestLoadFromCustomValues(t *testing.T) {
 		"SHUTDOWN_TIMEOUT":   "25s",
 		"DATABASE_URL":       "postgresql://user:pass@db:5432/app",
 		"REDIS_URL":          "rediss://cache:6380/1",
+		"ADMIN_API_KEY":      "  custom-admin-key  ",
 		"MOCK_LATENCY":       "250ms",
 		"MOCK_ERROR_STATUS":  "429",
 		"MOCK_RESPONSE_TEXT": "  hello mock  ",
@@ -78,6 +80,9 @@ func TestLoadFromCustomValues(t *testing.T) {
 	}
 	if cfg.RedisURL != env["REDIS_URL"] {
 		t.Errorf("RedisURL = %q, want %q", cfg.RedisURL, env["REDIS_URL"])
+	}
+	if cfg.AdminAPIKey != "custom-admin-key" {
+		t.Errorf("AdminAPIKey = %q, want %q", cfg.AdminAPIKey, "custom-admin-key")
 	}
 	if cfg.MockLatency != 250*time.Millisecond {
 		t.Errorf("MockLatency = %v, want 250ms", cfg.MockLatency)
@@ -197,6 +202,31 @@ func TestLoadFromErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCFG01AdminAPIKeyValidation(t *testing.T) {
+	t.Run("CFG-01 rejects missing or blank ADMIN_API_KEY without leaking value", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			mutate func(map[string]string)
+		}{
+			{name: "missing", mutate: func(m map[string]string) { delete(m, "ADMIN_API_KEY") }},
+			{name: "empty", mutate: func(m map[string]string) { m["ADMIN_API_KEY"] = "" }},
+			{name: "whitespace", mutate: func(m map[string]string) { m["ADMIN_API_KEY"] = "   \t  " }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				env := baseEnv()
+				tc.mutate(env)
+				_, err := LoadFrom(mapLookup(env))
+				if err == nil {
+					t.Fatalf("expected error for %s ADMIN_API_KEY, got nil", tc.name)
+				}
+				if !strings.Contains(err.Error(), "ADMIN_API_KEY") {
+					t.Errorf("error = %q, want mention of ADMIN_API_KEY", err.Error())
+				}
+			})
+		}
+	})
 }
 
 func TestLoadFromErrorsRedactURLCredentials(t *testing.T) {
