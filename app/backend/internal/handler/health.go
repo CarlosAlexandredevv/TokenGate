@@ -7,13 +7,16 @@ import (
 
 	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/ratelimit"
 )
 
 type muxConfig struct {
-	clock func() time.Time
+	clock          func() time.Time
+	rateLimiter    ratelimit.Limiter
+	defaultLimits  ratelimit.Limits
 }
 
-// Option customizes NewMux behavior (used for deterministic clocks in tests).
+// Option customizes NewMux behavior (used for deterministic clocks and rate limiting).
 type Option func(*muxConfig)
 
 // WithClock overrides the clock used for expiry checks and key timestamps.
@@ -22,6 +25,14 @@ func WithClock(clock func() time.Time) Option {
 		if clock != nil {
 			cfg.clock = clock
 		}
+	}
+}
+
+// WithRateLimiter enables per-API-key RPM/TPM rate limiting on POST /v1/chat/completions.
+func WithRateLimiter(limiter ratelimit.Limiter, defaults ratelimit.Limits) Option {
+	return func(cfg *muxConfig) {
+		cfg.rateLimiter = limiter
+		cfg.defaultLimits = defaults
 	}
 }
 
@@ -35,7 +46,7 @@ func NewMux(exec *fallback.Executor, keys apikey.Store, adminAPIKey string, opts
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealth)
-	mux.HandleFunc("POST /v1/chat/completions", requireAPIKey(keys, cfg.clock, handleChatCompletions(exec)))
+	mux.HandleFunc("POST /v1/chat/completions", requireAPIKey(keys, cfg.clock, handleChatCompletionsWithRateLimiter(exec, cfg.rateLimiter, cfg.defaultLimits)))
 	mux.HandleFunc("POST /admin/keys", requireAdminKey(adminAPIKey, "/admin/keys", handleCreateAPIKey(keys, cfg.clock)))
 	mux.HandleFunc("GET /admin/keys", requireAdminKey(adminAPIKey, "/admin/keys", handleListAPIKeys(keys)))
 	mux.HandleFunc("POST /admin/keys/{id}/revoke", requireAdminKey(adminAPIKey, "/admin/keys/{id}/revoke", handleRevokeAPIKey(keys, cfg.clock)))

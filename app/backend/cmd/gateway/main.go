@@ -17,6 +17,7 @@ import (
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/handler"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/ratelimit"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/store"
 	"github.com/redis/go-redis/v9"
 )
@@ -87,11 +88,24 @@ func run() error {
 		return err
 	}
 
+	rl, err := ratelimit.NewRedisLimiter(rdb, ratelimit.Config{})
+	if err != nil {
+		return err
+	}
+
 	writeTimeout := max(15*time.Second, cfg.AttemptTimeout*time.Duration(len(cfg.FallbackChain))+5*time.Second)
 
 	srv := &http.Server{
-		Addr:              fmt.Sprintf(":%d", cfg.Port),
-		Handler:           handler.NewMux(exec, keyStore, cfg.AdminAPIKey),
+		Addr: fmt.Sprintf(":%d", cfg.Port),
+		Handler: handler.NewMux(
+			exec,
+			keyStore,
+			cfg.AdminAPIKey,
+			handler.WithRateLimiter(rl, ratelimit.Limits{
+				RPM: cfg.DefaultRPMLimit,
+				TPM: cfg.DefaultTPMLimit,
+			}),
+		),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      writeTimeout,

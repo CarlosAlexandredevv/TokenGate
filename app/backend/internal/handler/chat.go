@@ -16,6 +16,7 @@ import (
 	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/ratelimit"
 )
 
 const (
@@ -34,6 +35,10 @@ type errorBody struct {
 }
 
 func handleChatCompletions(exec *fallback.Executor) http.HandlerFunc {
+	return handleChatCompletionsWithRateLimiter(exec, nil, ratelimit.Limits{})
+}
+
+func handleChatCompletionsWithRateLimiter(exec *fallback.Executor, limiter ratelimit.Limiter, defaults ratelimit.Limits) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		reqID := w.Header().Get("X-Request-Id")
@@ -72,6 +77,25 @@ func handleChatCompletions(exec *fallback.Executor) http.HandlerFunc {
 			writeError(w, http.StatusForbidden, "permission_error", "model_not_allowed", "api key is not permitted to use the requested model")
 			logChatRequest(reqID, keyRec, "", req.Model, http.StatusForbidden, time.Since(start), provider.Usage{}, 0, 0, "permission_error", "model_not_allowed")
 			return
+		}
+
+		var rlDec ratelimit.Decision
+		if limiter != nil {
+			limits := ratelimit.EffectiveLimits(keyRec.RPMLimit, keyRec.TPMLimit, defaults)
+			estTokens := ratelimit.EstimatePromptTokens(req.Messages)
+			var rlErr error
+			rlDec, rlErr = limiter.Allow(r.Context(), keyRec.ID, limits, estTokens)
+			if rlErr != nil {
+				rlDec = ratelimit.Decision{Allowed: true, FailOpen: true}
+			} else if !rlDec.Allowed {
+				setRateLimitHeaders(w.Header(), rlDec, rlDec.RemainingTPM)
+				w.Header().Set("Retry-After", strconv.Itoa(max(1, rlDec.ResetSeconds)))
+				writeError(w, http.StatusTooManyRequests, "rate_limit_error", "rate_limit_exceeded", "rate limit exceeded for "+rlDec.LimitedBy+" quota")
+				logRateLimitRejection(reqID, keyRec, req.Model, rlDec)
+				return
+			} else if !rlDec.FailOpen {
+				setRateLimitHeaders(w.Header(), rlDec, rlDec.RemainingTPM)
+			}
 		}
 
 		res, err := exec.Execute(r.Context(), req)
@@ -211,6 +235,28 @@ func writeError(w http.ResponseWriter, status int, errType, code, message string
 			Code:    code,
 		},
 	})
+}
+
+func setRateLimitHeaders(h http.Header, dec ratelimit.Decision, remainingTPM int) {
+	reset := strconv.Itoa(max(1, dec.ResetSeconds)) + "s"
+	h.Set("X-RateLimit-Limit-Requests", strconv.Itoa(dec.LimitRPM))
+	h.Set("X-RateLimit-Remaining-Requests", strconv.Itoa(max(0, dec.RemainingRPM)))
+	h.Set("X-RateLimit-Reset-Requests", reset)
+	h.Set("X-RateLimit-Limit-Tokens", strconv.Itoa(dec.LimitTPM))
+	h.Set("X-RateLimit-Remaining-Tokens", strconv.Itoa(max(0, remainingTPM)))
+	h.Set("X-RateLimit-Reset-Tokens", reset)
+}
+
+func logRateLimitRejection(reqID string, keyRec apikey.Record, model string, dec ratelimit.Decision) {
+	slog.Default().Warn("chat request rate limited",
+		"request_id", reqID,
+		"tenant_id", keyRec.TenantID,
+		"key_id", keyRec.ID,
+		"key_prefix", keyRec.KeyPrefix,
+		"model", model,
+		"limit_dimension", dec.LimitedBy,
+		"retry_after_sec", max(1, dec.ResetSeconds),
+	)
 }
 
 func logChatRequest(reqID string, keyRec apikey.Record, providerName, model string, status int, latency time.Duration, usage provider.Usage, fallbackCount, skippedOpenCount int, errType, errCode string) {
