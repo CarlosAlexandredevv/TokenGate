@@ -131,7 +131,11 @@ func (o *OpenAICompatible) ChatCompletion(ctx context.Context, req ChatRequest) 
 		model = o.model
 	}
 
-	payload, err := json.Marshal(ChatRequest{
+	payload, err := json.Marshal(struct {
+		Model    string    `json:"model"`
+		Messages []Message `json:"messages"`
+		Stream   bool      `json:"stream"`
+	}{
 		Model:    model,
 		Messages: req.Messages,
 		Stream:   false,

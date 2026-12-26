@@ -68,8 +68,8 @@ func TestOpenAICompatible(t *testing.T) {
 		if gotReq["model"] != "gpt-4o-mini" {
 			t.Errorf("model = %v, want gpt-4o-mini", gotReq["model"])
 		}
-		if stream, ok := gotReq["stream"]; ok && stream != false {
-			t.Errorf("stream = %v, want false or omitted", stream)
+		if stream, ok := gotReq["stream"]; !ok || stream != false {
+			t.Errorf("stream = %v (present=%v), want explicit false", stream, ok)
 		}
 		msgs, ok := gotReq["messages"].([]any)
 		if !ok || len(msgs) != 1 {
