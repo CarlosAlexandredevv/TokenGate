@@ -1,6 +1,6 @@
 # 006-rate-limiting proofs
 
-**HEAD**: b589855
+**HEAD**: 04b4956
 **Tree**: clean
 **Shell**: C:/Program Files/Git\bin\bash.exe -o pipefail
 **Result**: 17 pass, 0 fail
@@ -118,7 +118,7 @@ redis: 2026/12/26 18:24:13 pool.go:914: redis: connection pool: failed to dial a
     --- PASS: TestRL12RL13RL14RL15HandlerReconcileAndResilience/RL-14_arbitrary_Allow_error_fails_open_instead_of_emitting_malformed_429 (0.00s)
     --- PASS: TestRL12RL13RL14RL15HandlerReconcileAndResilience/RL-15_reconciliation_error_logs_without_altering_HTTP_response (0.00s)
 PASS
-ok  	github.com/CarlosAlexandredevv/TokenGate/internal/handler	1.059s
+ok  	github.com/CarlosAlexandredevv/TokenGate/internal/handler	(cached)
 ```
 
 `Run gateway` - exit 0
