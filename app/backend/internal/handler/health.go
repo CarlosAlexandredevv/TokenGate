@@ -11,9 +11,9 @@ import (
 )
 
 type muxConfig struct {
-	clock          func() time.Time
-	rateLimiter    ratelimit.Limiter
-	defaultLimits  ratelimit.Limits
+	clock         func() time.Time
+	rateLimiter   ratelimit.Limiter
+	defaultLimits ratelimit.Limits
 }
 
 // Option customizes NewMux behavior (used for deterministic clocks and rate limiting).

@@ -43,6 +43,7 @@ type Decision struct {
 // Limiter enforces per-key RPM and TPM quotas.
 type Limiter interface {
 	Allow(ctx context.Context, keyID string, limits Limits, estimatedTokens int) (Decision, error)
+	Reconcile(ctx context.Context, keyID string, windowID int64, deltaTokens int, limitTPM int) (remainingTPM int, ok bool, err error)
 }
 
 var allowScript = redis.NewScript(`
@@ -80,6 +81,24 @@ local newTPM = curTPM + estimated
 redis.call("HSET", key, "rpm", tostring(newRPM), "tpm", tostring(newTPM))
 redis.call("PEXPIRE", key, keyTTLMs)
 return {1, "", windowID, math.max(0, rpmLimit - newRPM), math.max(0, tpmLimit - newTPM), resetSec}
+`)
+
+var reconcileScript = redis.NewScript(`
+local key = KEYS[1]
+local delta = tonumber(ARGV[1])
+local tpmLimit = tonumber(ARGV[2])
+
+if redis.call("EXISTS", key) == 0 then
+  return {0, 0}
+end
+
+local curTPM = tonumber(redis.call("HGET", key, "tpm")) or 0
+local newTPM = curTPM + delta
+if newTPM < 0 then
+  newTPM = 0
+end
+redis.call("HSET", key, "tpm", tostring(newTPM))
+return {1, math.max(0, tpmLimit - newTPM)}
 `)
 
 // RedisLimiter stores per-key fixed 1-minute counters in Redis under rl:{key_id}:{window_id}.
@@ -141,6 +160,27 @@ func (r *RedisLimiter) Allow(ctx context.Context, keyID string, limits Limits, e
 		RemainingTPM:   int(asInt64(res[4])),
 		ResetSeconds:   int(asInt64(res[5])),
 	}, nil
+}
+
+// Reconcile adjusts a reservation window's TPM counter by deltaTokens (clamped at >= 0).
+// If the window key no longer exists it is a no-op returning ok=false.
+// It returns Redis errors without logging so the HTTP handler owns single structured error logging.
+func (r *RedisLimiter) Reconcile(ctx context.Context, keyID string, windowID int64, deltaTokens int, limitTPM int) (int, bool, error) {
+	if keyID == "" || limitTPM <= 0 {
+		return 0, false, ErrInvalidInput
+	}
+	key := fmt.Sprintf("rl:%s:%d", keyID, windowID)
+	res, err := reconcileScript.Run(ctx, r.client, []string{key}, deltaTokens, limitTPM).Slice()
+	if err != nil {
+		return 0, false, err
+	}
+	if len(res) != 2 {
+		return 0, false, fmt.Errorf("unexpected reconcile script result length %d", len(res))
+	}
+	if asInt64(res[0]) == 0 {
+		return 0, false, nil
+	}
+	return int(asInt64(res[1])), true, nil
 }
 
 // EstimatePromptTokens deterministically estimates prompt tokens using

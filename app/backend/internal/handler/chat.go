@@ -86,6 +86,7 @@ func handleChatCompletionsWithRateLimiter(exec *fallback.Executor, limiter ratel
 			var rlErr error
 			rlDec, rlErr = limiter.Allow(r.Context(), keyRec.ID, limits, estTokens)
 			if rlErr != nil {
+				logRateLimitError(reqID, keyRec, "allow", rlErr)
 				rlDec = ratelimit.Decision{Allowed: true, FailOpen: true}
 			} else if !rlDec.Allowed {
 				setRateLimitHeaders(w.Header(), rlDec, rlDec.RemainingTPM)
@@ -100,6 +101,9 @@ func handleChatCompletionsWithRateLimiter(exec *fallback.Executor, limiter ratel
 
 		res, err := exec.Execute(r.Context(), req)
 		if err != nil {
+			if limiter != nil && !rlDec.FailOpen && rlDec.ReservedTokens > 0 {
+				reconcileTPM(r.Context(), w.Header(), limiter, reqID, keyRec, rlDec, -rlDec.ReservedTokens)
+			}
 			providerName := ""
 			fallbackCount := 0
 			skippedOpen := 0
@@ -136,6 +140,15 @@ func handleChatCompletionsWithRateLimiter(exec *fallback.Executor, limiter ratel
 			writeError(w, http.StatusBadGateway, "server_error", "upstream_error", "upstream provider error")
 			logChatRequest(reqID, keyRec, providerName, req.Model, http.StatusBadGateway, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "server_error", "upstream_error")
 			return
+		}
+
+		if limiter != nil && !rlDec.FailOpen {
+			if actual, hasUsage := resolveActualTokens(res.Response.Usage); hasUsage {
+				delta := actual - rlDec.ReservedTokens
+				if delta != 0 {
+					reconcileTPM(r.Context(), w.Header(), limiter, reqID, keyRec, rlDec, delta)
+				}
+			}
 		}
 
 		w.Header().Set("X-Gateway-Provider", res.Provider)
@@ -257,6 +270,41 @@ func logRateLimitRejection(reqID string, keyRec apikey.Record, model string, dec
 		"limit_dimension", dec.LimitedBy,
 		"retry_after_sec", max(1, dec.ResetSeconds),
 	)
+}
+
+func logRateLimitError(reqID string, keyRec apikey.Record, op string, err error) {
+	slog.Default().Error("rate limiter redis error; continuing fail-open",
+		"request_id", reqID,
+		"tenant_id", keyRec.TenantID,
+		"key_id", keyRec.ID,
+		"key_prefix", keyRec.KeyPrefix,
+		"op", op,
+		"error", err,
+	)
+}
+
+func resolveActualTokens(usage provider.Usage) (int, bool) {
+	if usage.TotalTokens > 0 {
+		return usage.TotalTokens, true
+	}
+	if sum := usage.PromptTokens + usage.CompletionTokens; sum > 0 {
+		return sum, true
+	}
+	return 0, false
+}
+
+func reconcileTPM(reqCtx context.Context, h http.Header, limiter ratelimit.Limiter, reqID string, keyRec apikey.Record, dec ratelimit.Decision, delta int) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(reqCtx), 500*time.Millisecond)
+	defer cancel()
+
+	rem, ok, err := limiter.Reconcile(rctx, keyRec.ID, dec.WindowID, delta, dec.LimitTPM)
+	if err != nil {
+		logRateLimitError(reqID, keyRec, "reconcile", err)
+		return
+	}
+	if ok {
+		h.Set("X-RateLimit-Remaining-Tokens", strconv.Itoa(max(0, rem)))
+	}
 }
 
 func logChatRequest(reqID string, keyRec apikey.Record, providerName, model string, status int, latency time.Duration, usage provider.Usage, fallbackCount, skippedOpenCount int, errType, errCode string) {

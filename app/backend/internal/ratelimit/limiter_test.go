@@ -204,11 +204,11 @@ func TestRL11EstimatePromptTokens(t *testing.T) {
 		want int
 	}{
 		{name: "empty slice has minimum 1", msgs: nil, want: 1},
-		{name: "single short message", msgs: []provider.Message{{Role: "user", Content: "hi"}}, want: 6},               // (6+3)/4 + 4 = 2+4 = 6
-		{name: "exact multiple of 4", msgs: []provider.Message{{Role: "user", Content: "1234"}}, want: 6},              // (8+3)/4 + 4 = 2+4 = 6
+		{name: "single short message", msgs: []provider.Message{{Role: "user", Content: "hi"}}, want: 6},                                 // (6+3)/4 + 4 = 2+4 = 6
+		{name: "exact multiple of 4", msgs: []provider.Message{{Role: "user", Content: "1234"}}, want: 6},                                // (8+3)/4 + 4 = 2+4 = 6
 		{name: "multiple messages summed", msgs: []provider.Message{{Role: "system", Content: "sys"}, {Role: "user", Content: "hello"}}}, // calculated below
 	}
-	cases[3].want = ((9 + 3) / 4 + 4) + ((9 + 3) / 4 + 4) // 7 + 7 = 14
+	cases[3].want = ((9+3)/4 + 4) + ((9+3)/4 + 4) // 7 + 7 = 14
 
 	for _, tc := range cases {
 		t.Run("RL-11 "+tc.name, func(t *testing.T) {
@@ -217,4 +217,93 @@ func TestRL11EstimatePromptTokens(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRL12RL13RL14ReconcileRefundAndFailOpen(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("RL-12 reconciles TPM delta, clamps at 0, and ignores expired windows", func(t *testing.T) {
+		now := time.Unix(1700000080, 0).UTC()
+		rl, mr, rdb := newTestLimiter(t, Config{Clock: func() time.Time { return now }})
+
+		dec, err := rl.Allow(ctx, "key-rec", Limits{RPM: 5, TPM: 200}, 40)
+		if err != nil || !dec.Allowed {
+			t.Fatalf("Allow: dec=%+v err=%v", dec, err)
+		}
+		redisKey := fmt.Sprintf("rl:key-rec:%d", dec.WindowID)
+
+		// Actual usage 90 -> delta +50 -> tpm=90, remaining=110.
+		rem, ok, err := rl.Reconcile(ctx, "key-rec", dec.WindowID, 50, 200)
+		if err != nil || !ok || rem != 110 {
+			t.Fatalf("Reconcile(+50): rem=%d ok=%v err=%v, want 110/true/nil", rem, ok, err)
+		}
+		if got := rdb.HGet(ctx, redisKey, "tpm").Val(); got != "90" {
+			t.Errorf("redis tpm = %q, want 90", got)
+		}
+		if got := rdb.HGet(ctx, redisKey, "rpm").Val(); got != "1" {
+			t.Errorf("redis rpm = %q, want 1", got)
+		}
+
+		// Negative delta beyond current count clamps at 0.
+		rem, ok, err = rl.Reconcile(ctx, "key-rec", dec.WindowID, -500, 200)
+		if err != nil || !ok || rem != 200 {
+			t.Fatalf("Reconcile(-500): rem=%d ok=%v err=%v, want 200/true/nil", rem, ok, err)
+		}
+		if got := rdb.HGet(ctx, redisKey, "tpm").Val(); got != "0" {
+			t.Errorf("redis tpm = %q, want 0 (clamped)", got)
+		}
+
+		// Expired window must not be resurrected.
+		mr.FastForward(121 * time.Second)
+		rem, ok, err = rl.Reconcile(ctx, "key-rec", dec.WindowID, 25, 200)
+		if err != nil || ok || rem != 0 {
+			t.Fatalf("Reconcile expired: rem=%d ok=%v err=%v, want 0/false/nil", rem, ok, err)
+		}
+		if exists := rdb.Exists(ctx, redisKey).Val(); exists != 0 {
+			t.Errorf("expired key %q was resurrected", redisKey)
+		}
+	})
+
+	t.Run("RL-13 refunds reserved TPM while keeping RPM intact", func(t *testing.T) {
+		now := time.Unix(1700000080, 0).UTC()
+		rl, _, rdb := newTestLimiter(t, Config{Clock: func() time.Time { return now }})
+
+		dec, err := rl.Allow(ctx, "key-ref", Limits{RPM: 1, TPM: 100}, 45)
+		if err != nil || !dec.Allowed {
+			t.Fatalf("Allow: dec=%+v err=%v", dec, err)
+		}
+		rem, ok, err := rl.Reconcile(ctx, "key-ref", dec.WindowID, -dec.ReservedTokens, 100)
+		if err != nil || !ok || rem != 100 {
+			t.Fatalf("Reconcile refund: rem=%d ok=%v err=%v, want 100/true/nil", rem, ok, err)
+		}
+		redisKey := fmt.Sprintf("rl:key-ref:%d", dec.WindowID)
+		if got := rdb.HGet(ctx, redisKey, "tpm").Val(); got != "0" {
+			t.Errorf("redis tpm = %q, want 0", got)
+		}
+		if got := rdb.HGet(ctx, redisKey, "rpm").Val(); got != "1" {
+			t.Errorf("redis rpm = %q, want 1 (RPM retained)", got)
+		}
+	})
+
+	t.Run("RL-14 fails open on Redis error and Reconcile validates input and returns error", func(t *testing.T) {
+		rl, mr, _ := newTestLimiter(t, Config{})
+		if _, _, err := rl.Reconcile(ctx, "", 1, 10, 100); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("Reconcile empty keyID err = %v, want ErrInvalidInput", err)
+		}
+		if _, _, err := rl.Reconcile(ctx, "k1", 1, 10, 0); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("Reconcile zero limitTPM err = %v, want ErrInvalidInput", err)
+		}
+
+		mr.Close()
+		dec, err := rl.Allow(ctx, "k1", Limits{RPM: 1, TPM: 100}, 10)
+		if err == nil {
+			t.Fatal("expected Redis error from Allow on closed miniredis, got nil")
+		}
+		if !dec.Allowed || !dec.FailOpen {
+			t.Errorf("Allow on Redis error = %+v, want Allowed=true FailOpen=true", dec)
+		}
+		if _, ok, err := rl.Reconcile(ctx, "k1", 1, 10, 100); err == nil || ok {
+			t.Errorf("Reconcile on Redis error = ok:%v err:%v, want false/non-nil", ok, err)
+		}
+	})
 }

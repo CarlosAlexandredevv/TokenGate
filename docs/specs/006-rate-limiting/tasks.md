@@ -18,7 +18,7 @@
   Where: `app/backend/internal/ratelimit/limiter.go`, `app/backend/internal/ratelimit/limiter_test.go`
 - [x] **S3** Chat completion enforcement (`429`, headers, pre-flight ordering, single RPM across fallbacks) and gateway wiring - RL-08..10, RL-16
   Where: `app/backend/internal/handler/health.go`, `app/backend/internal/handler/chat.go`, `app/backend/cmd/gateway/main.go` (and `handler`/`gateway` tests)
-- [ ] **S4** Post-response TPM reconciliation, upstream failure refund, and Redis fail-open resilience - RL-12..15
+- [x] **S4** Post-response TPM reconciliation, upstream failure refund, and Redis fail-open resilience - RL-12..15
   Where: `app/backend/internal/ratelimit/limiter.go`, `app/backend/internal/handler/chat.go` (and `ratelimit`/`handler` tests)
 
 ## Handoff
