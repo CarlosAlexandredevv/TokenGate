@@ -221,17 +221,57 @@ func TestRL10AndRL16FallbackSingleRPMAndHeaders(t *testing.T) {
 		if got := rr.Header().Get("X-RateLimit-Remaining-Requests"); got != "1" {
 			t.Errorf("X-RateLimit-Remaining-Requests = %q, want 1 (single RPM across fallback)", got)
 		}
-		if got := rr.Header().Get("X-RateLimit-Reset-Requests"); got != "20s" {
-			t.Errorf("X-RateLimit-Reset-Requests = %q, want 20s", got)
+	})
+
+	t.Run("RL-16 sets all six X-RateLimit headers on 200 and logs warning metadata on 429", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+
+		rl16, _ := newHandlerTestLimiter(t, func() time.Time { return now })
+		rpm := 1
+		tpm := 1000
+		seed := defaultSeedKey()
+		seed.RPMLimit = &rpm
+		seed.TPMLimit = &tpm
+
+		exec, err := fallback.New(fallback.Config{AttemptTimeout: time.Second}, []provider.Provider{
+			provider.NewMock(provider.MockConfig{Name: "primary", ResponseText: "ok"}),
+		}, nil)
+		if err != nil {
+			t.Fatalf("fallback.New: %v", err)
 		}
-		if got := rr.Header().Get("X-RateLimit-Limit-Tokens"); got != "1000" {
-			t.Errorf("X-RateLimit-Limit-Tokens = %q, want 1000", got)
+		mux := NewMux(exec, newMemoryKeyStore(seed), testAdminKey, WithRateLimiter(rl16, ratelimit.Limits{RPM: 60, TPM: 100000}))
+
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, newAuthedChatReq(`{"model":"mock-model","messages":[{"role":"user","content":"hi"}]}`))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
 		}
-		if got := rr.Header().Get("X-RateLimit-Remaining-Tokens"); got != "998" {
-			t.Errorf("X-RateLimit-Remaining-Tokens = %q, want 998 (reconciled mock usage=2)", got)
+		for hdr, want := range map[string]string{
+			"X-RateLimit-Limit-Requests":     "1",
+			"X-RateLimit-Remaining-Requests": "0",
+			"X-RateLimit-Reset-Requests":     "20s",
+			"X-RateLimit-Limit-Tokens":       "1000",
+			"X-RateLimit-Remaining-Tokens":   "998",
+			"X-RateLimit-Reset-Tokens":       "20s",
+		} {
+			if got := rr.Header().Get(hdr); got != want {
+				t.Errorf("%s = %q, want %q", hdr, got, want)
+			}
 		}
-		if got := rr.Header().Get("X-RateLimit-Reset-Tokens"); got != "20s" {
-			t.Errorf("X-RateLimit-Reset-Tokens = %q, want 20s", got)
+
+		rr429 := httptest.NewRecorder()
+		mux.ServeHTTP(rr429, newAuthedChatReq(`{"model":"mock-model","messages":[{"role":"user","content":"hi"}]}`))
+		if rr429.Code != http.StatusTooManyRequests {
+			t.Fatalf("second status = %d, want 429", rr429.Code)
+		}
+		logs := logBuf.String()
+		for _, want := range []string{`"request_id":`, `"tenant_id":"tenant-1"`, `"key_id":"key-test-1"`, `"key_prefix":"` + testKeyPrefix + `"`, `"model":"mock-model"`, `"limit_dimension":"rpm"`, `"retry_after_sec":20`} {
+			if !strings.Contains(logs, want) {
+				t.Errorf("warning log missing %s: %s", want, logs)
+			}
 		}
 	})
 }
