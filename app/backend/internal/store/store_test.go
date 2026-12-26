@@ -80,3 +80,28 @@ func TestCFG01StoreOpenRedactsURLAndFailsOnUnreachableDB(t *testing.T) {
 		})
 	}
 }
+
+func TestRL02RateLimitMigration(t *testing.T) {
+	t.Run("RL-02 embeds 002_add_api_key_rate_limits.sql adding nullable positive integer columns", func(t *testing.T) {
+		files, err := loadMigrations()
+		if err != nil {
+			t.Fatalf("loadMigrations: %v", err)
+		}
+		if len(files) < 2 {
+			t.Fatalf("expected at least 2 migrations, got %d", len(files))
+		}
+		m := files[1]
+		if m.version != "002_add_api_key_rate_limits.sql" {
+			t.Fatalf("second migration = %q, want 002_add_api_key_rate_limits.sql", m.version)
+		}
+		for _, want := range []string{
+			"ALTER TABLE api_keys",
+			"ADD COLUMN IF NOT EXISTS rpm_limit INTEGER CHECK (rpm_limit IS NULL OR rpm_limit > 0)",
+			"ADD COLUMN IF NOT EXISTS tpm_limit INTEGER CHECK (tpm_limit IS NULL OR tpm_limit > 0)",
+		} {
+			if !strings.Contains(m.sql, want) {
+				t.Errorf("migration SQL missing %q:\n%s", want, m.sql)
+			}
+		}
+	})
+}

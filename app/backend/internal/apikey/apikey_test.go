@@ -86,3 +86,20 @@ func TestConstantTimeMatch(t *testing.T) {
 		t.Error("expected empty secrets to return false")
 	}
 }
+
+func TestRL03RecordRateLimitJSON(t *testing.T) {
+	raw, err := json.Marshal(Record{ID: "k1", Status: StatusActive})
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if v, ok := m["rpm_limit"]; !ok || v != nil {
+		t.Errorf("expected explicit rpm_limit:null, got ok=%v v=%v", ok, v)
+	}
+	if v, ok := m["tpm_limit"]; !ok || v != nil {
+		t.Errorf("expected explicit tpm_limit:null, got ok=%v v=%v", ok, v)
+	}
+}

@@ -322,3 +322,109 @@ func TestKEY07StorageUnavailableReturns503(t *testing.T) {
 		})
 	}
 }
+
+func TestRL03AndRL04AdminRateLimitFields(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+
+	t.Run("RL-03 persists and returns rpm_limit and tpm_limit across create, list, and revoke", func(t *testing.T) {
+		store := newMemoryKeyStore()
+		mux := NewMux(newTestExecutor(t, provider.NewMock(provider.MockConfig{})), store, testAdminKey, WithClock(func() time.Time { return now }))
+
+		// Custom positive overrides
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, newAdminReq(http.MethodPost, "/admin/keys", `{"tenant_id":"t1","name":"custom","rpm_limit":15,"tpm_limit":5000}`, "Bearer "+testAdminKey))
+		if rr.Code != http.StatusCreated {
+			t.Fatalf("create custom status = %d, want 201; body=%s", rr.Code, rr.Body.String())
+		}
+		var created apikey.CreateResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &created); err != nil {
+			t.Fatalf("decode custom create: %v", err)
+		}
+		if created.RPMLimit == nil || *created.RPMLimit != 15 || created.TPMLimit == nil || *created.TPMLimit != 5000 {
+			t.Fatalf("create returned rpm=%v tpm=%v, want 15/5000", created.RPMLimit, created.TPMLimit)
+		}
+
+		// Omitted / explicit null values
+		rrNull := httptest.NewRecorder()
+		mux.ServeHTTP(rrNull, newAdminReq(http.MethodPost, "/admin/keys", `{"tenant_id":"t1","name":"defaults","tpm_limit":null}`, "Bearer "+testAdminKey))
+		if rrNull.Code != http.StatusCreated {
+			t.Fatalf("create null status = %d, want 201; body=%s", rrNull.Code, rrNull.Body.String())
+		}
+		var createdNull map[string]any
+		if err := json.Unmarshal(rrNull.Body.Bytes(), &createdNull); err != nil {
+			t.Fatalf("decode null create: %v", err)
+		}
+		if v, ok := createdNull["rpm_limit"]; !ok || v != nil {
+			t.Errorf("expected explicit rpm_limit:null in create response, got ok=%v v=%v", ok, v)
+		}
+		if v, ok := createdNull["tpm_limit"]; !ok || v != nil {
+			t.Errorf("expected explicit tpm_limit:null in create response, got ok=%v v=%v", ok, v)
+		}
+
+		// List preserves overrides and nulls
+		rrList := httptest.NewRecorder()
+		mux.ServeHTTP(rrList, newAdminReq(http.MethodGet, "/admin/keys?tenant_id=t1", "", "Bearer "+testAdminKey))
+		if rrList.Code != http.StatusOK {
+			t.Fatalf("list status = %d, want 200; body=%s", rrList.Code, rrList.Body.String())
+		}
+		var listResp apikey.ListResponse
+		if err := json.Unmarshal(rrList.Body.Bytes(), &listResp); err != nil {
+			t.Fatalf("decode list: %v", err)
+		}
+		var foundCustom, foundDefault bool
+		for _, rec := range listResp.Data {
+			if rec.ID == created.ID && rec.RPMLimit != nil && *rec.RPMLimit == 15 && rec.TPMLimit != nil && *rec.TPMLimit == 5000 {
+				foundCustom = true
+			}
+			if rec.Name == "defaults" && rec.RPMLimit == nil && rec.TPMLimit == nil {
+				foundDefault = true
+			}
+		}
+		if !foundCustom || !foundDefault {
+			t.Fatalf("list missing expected rate limit fields: %+v", listResp.Data)
+		}
+
+		// Revoke returns persisted overrides
+		rrRev := httptest.NewRecorder()
+		mux.ServeHTTP(rrRev, newAdminReq(http.MethodPost, "/admin/keys/"+created.ID+"/revoke", "", "Bearer "+testAdminKey))
+		if rrRev.Code != http.StatusOK {
+			t.Fatalf("revoke status = %d, want 200; body=%s", rrRev.Code, rrRev.Body.String())
+		}
+		var revoked apikey.Record
+		if err := json.Unmarshal(rrRev.Body.Bytes(), &revoked); err != nil {
+			t.Fatalf("decode revoke: %v", err)
+		}
+		if revoked.RPMLimit == nil || *revoked.RPMLimit != 15 || revoked.TPMLimit == nil || *revoked.TPMLimit != 5000 {
+			t.Errorf("revoke returned rpm=%v tpm=%v, want 15/5000", revoked.RPMLimit, revoked.TPMLimit)
+		}
+	})
+
+	t.Run("RL-04 rejects non-null rpm_limit or tpm_limit <= 0 or > 2147483647 with 400", func(t *testing.T) {
+		store := newMemoryKeyStore()
+		mux := NewMux(newTestExecutor(t, provider.NewMock(provider.MockConfig{})), store, testAdminKey, WithClock(func() time.Time { return now }))
+
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{name: "rpm zero", body: `{"tenant_id":"t1","name":"k","rpm_limit":0}`},
+			{name: "rpm negative", body: `{"tenant_id":"t1","name":"k","rpm_limit":-1}`},
+			{name: "rpm over int32", body: `{"tenant_id":"t1","name":"k","rpm_limit":2147483648}`},
+			{name: "tpm zero", body: `{"tenant_id":"t1","name":"k","tpm_limit":0}`},
+			{name: "tpm negative", body: `{"tenant_id":"t1","name":"k","tpm_limit":-10}`},
+			{name: "tpm over int32", body: `{"tenant_id":"t1","name":"k","tpm_limit":2147483648}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rr := httptest.NewRecorder()
+				mux.ServeHTTP(rr, newAdminReq(http.MethodPost, "/admin/keys", tc.body, "Bearer "+testAdminKey))
+				if rr.Code != http.StatusBadRequest {
+					t.Fatalf("status = %d, want 400; body=%s", rr.Code, rr.Body.String())
+				}
+				assertErrorEnvelope(t, rr, "invalid_request_error", "invalid_request")
+			})
+		}
+		if len(store.records) != 0 {
+			t.Errorf("expected 0 stored keys after invalid requests, got %d", len(store.records))
+		}
+	})
+}
