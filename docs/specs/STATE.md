@@ -31,11 +31,11 @@
 
 ## Handoff
 
-- **Feature**: `docs/specs/005-openai-compatible-provider/`
-- **Phase / Slice**: Complete (Phase 1 roadmap complete; ready for PR review / push when approved)
-- **Completed**: `001`, `002`, `003`, `004`, `005` (`S1`–`S3` + Verifier fix `5cf66fe`)
+- **Feature**: `docs/specs/006-rate-limiting/`
+- **Phase / Slice**: Complete (verified PASS, 0 findings; ready for PR review / push when approved)
+- **Completed**: `001`, `002`, `003`, `004`, `005`, `006` (`S1`–`S4` + `RL-16` subtest `b589855`)
 - **In-progress**: none
-- **Next step**: Open PR for `feat/005-openai-compatible-provider` when user requests push, or move to Phase 2 (or optional `Dockerfile`/gateway service in `docker-compose.yml`).
+- **Next step**: Open PR for `feat/006-rate-limiting` when user approves push, or proceed to spec `007-atomic-budget`.
 - **Blockers**: none
 - **Uncommitted files**: none
-- **Branch**: `feat/005-openai-compatible-provider`
+- **Branch**: `feat/006-rate-limiting`
