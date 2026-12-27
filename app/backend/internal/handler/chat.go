@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/budget"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/ratelimit"
@@ -35,10 +36,14 @@ type errorBody struct {
 }
 
 func handleChatCompletions(exec *fallback.Executor) http.HandlerFunc {
-	return handleChatCompletionsWithRateLimiter(exec, nil, ratelimit.Limits{})
+	return handleChatCompletionsWithGovernance(exec, nil, ratelimit.Limits{}, nil, budget.Defaults{})
 }
 
 func handleChatCompletionsWithRateLimiter(exec *fallback.Executor, limiter ratelimit.Limiter, defaults ratelimit.Limits) http.HandlerFunc {
+	return handleChatCompletionsWithGovernance(exec, limiter, defaults, nil, budget.Defaults{})
+}
+
+func handleChatCompletionsWithGovernance(exec *fallback.Executor, limiter ratelimit.Limiter, defaults ratelimit.Limits, enforcer budget.Enforcer, budgetDefaults budget.Defaults) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		reqID := w.Header().Get("X-Request-Id")
@@ -79,10 +84,15 @@ func handleChatCompletionsWithRateLimiter(exec *fallback.Executor, limiter ratel
 			return
 		}
 
-		var rlDec ratelimit.Decision
+		var (
+			rlDec     ratelimit.Decision
+			estTokens int
+		)
+		if limiter != nil || enforcer != nil {
+			estTokens = ratelimit.EstimatePromptTokens(req.Messages)
+		}
 		if limiter != nil {
 			limits := ratelimit.EffectiveLimits(keyRec.RPMLimit, keyRec.TPMLimit, defaults)
-			estTokens := ratelimit.EstimatePromptTokens(req.Messages)
 			var rlErr error
 			rlDec, rlErr = limiter.Allow(r.Context(), keyRec.ID, limits, estTokens)
 			if rlErr != nil {
@@ -98,6 +108,39 @@ func handleChatCompletionsWithRateLimiter(exec *fallback.Executor, limiter ratel
 				setRateLimitHeaders(w.Header(), rlDec, rlDec.RemainingTPM)
 			}
 		}
+
+		var (
+			budgetDec      budget.Decision
+			budgetEnforced bool
+		)
+		if enforcer != nil {
+			effectiveBudget := budget.EffectiveBudget(keyRec.MonthlyBudgetMicroUSD, budgetDefaults.MonthlyBudgetMicroUSD)
+			if effectiveBudget > 0 {
+				price := enforcer.PriceFor(r.Context(), req.Model)
+				estCost := budget.CalculateCostMicroUSD(estTokens, 0, price)
+				var bErr error
+				budgetDec, bErr = enforcer.Reserve(r.Context(), keyRec.ID, effectiveBudget, estCost)
+				if bErr != nil {
+					if limiter != nil && !rlDec.FailOpen && rlDec.ReservedTokens > 0 {
+						reconcileTPM(r.Context(), w.Header(), limiter, reqID, keyRec, rlDec, -rlDec.ReservedTokens)
+					}
+					logBudgetError(reqID, keyRec, "reserve", bErr)
+					writeError(w, http.StatusServiceUnavailable, "server_error", "budget_unavailable", "budget service is unavailable")
+					return
+				}
+				setBudgetHeaders(w.Header(), budgetDec, budgetDec.SpentMicroUSD)
+				if !budgetDec.Allowed {
+					if limiter != nil && !rlDec.FailOpen && rlDec.ReservedTokens > 0 {
+						reconcileTPM(r.Context(), w.Header(), limiter, reqID, keyRec, rlDec, -rlDec.ReservedTokens)
+					}
+					writeError(w, http.StatusPaymentRequired, "insufficient_quota", "budget_exceeded", "monthly budget exceeded")
+					logBudgetRejection(reqID, keyRec, req.Model, budgetDec)
+					return
+				}
+				budgetEnforced = true
+			}
+		}
+		_ = budgetEnforced
 
 		res, err := exec.Execute(r.Context(), req)
 		if err != nil {
@@ -258,6 +301,37 @@ func setRateLimitHeaders(h http.Header, dec ratelimit.Decision, remainingTPM int
 	h.Set("X-RateLimit-Limit-Tokens", strconv.Itoa(dec.LimitTPM))
 	h.Set("X-RateLimit-Remaining-Tokens", strconv.Itoa(max(0, remainingTPM)))
 	h.Set("X-RateLimit-Reset-Tokens", reset)
+}
+
+func setBudgetHeaders(h http.Header, dec budget.Decision, spentMicroUSD int64) {
+	rem := max(int64(0), dec.LimitMicroUSD-spentMicroUSD)
+	h.Set("X-Budget-Limit-Micro-USD", strconv.FormatInt(dec.LimitMicroUSD, 10))
+	h.Set("X-Budget-Remaining-Micro-USD", strconv.FormatInt(rem, 10))
+	h.Set("X-Budget-Billing-Month", dec.BillingMonth)
+}
+
+func logBudgetRejection(reqID string, keyRec apikey.Record, model string, dec budget.Decision) {
+	slog.Default().Warn("chat request budget exceeded",
+		"request_id", reqID,
+		"tenant_id", keyRec.TenantID,
+		"key_id", keyRec.ID,
+		"key_prefix", keyRec.KeyPrefix,
+		"model", model,
+		"billing_month", dec.BillingMonth,
+		"spent_micro_usd", dec.SpentMicroUSD,
+		"budget_micro_usd", dec.LimitMicroUSD,
+	)
+}
+
+func logBudgetError(reqID string, keyRec apikey.Record, op string, err error) {
+	slog.Default().Error("budget enforcer error",
+		"request_id", reqID,
+		"tenant_id", keyRec.TenantID,
+		"key_id", keyRec.ID,
+		"key_prefix", keyRec.KeyPrefix,
+		"op", op,
+		"error", err,
+	)
 }
 
 func logRateLimitRejection(reqID string, keyRec apikey.Record, model string, dec ratelimit.Decision) {
