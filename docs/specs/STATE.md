@@ -32,10 +32,10 @@
 ## Handoff
 
 - **Feature**: `docs/specs/008-pii-guardrail/`
-- **Phase / Slice**: Tasks (cold plan review complete, R1–R5 fixed; awaiting user approval of `tasks.md`)
-- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007` (merged to `main` via PRs #11 and #12)
-- **In-progress**: `008-pii-guardrail` (Tasks)
-- **Next step**: Approve `docs/specs/008-pii-guardrail/tasks.md`, then execute S1 → S2 → S3.
+- **Phase / Slice**: Complete (Verifier findings closed by `88a0a14`; ready for push/PR when approved)
+- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007`, `008` (`S1`–`S3` + fix `88a0a14`)
+- **In-progress**: none
+- **Next step**: Open PR for `feat/008-pii-guardrail` when user approves push, then proceed to next Phase 2 spec (SSE streaming or async telemetry worker).
 - **Blockers**: none
-- **Uncommitted files**: `docs/specs/008-pii-guardrail/`, `docs/specs/README.md`, `docs/specs/STATE.md`
+- **Uncommitted files**: none
 - **Branch**: `feat/008-pii-guardrail`

@@ -22,4 +22,4 @@ Every feature in **TokenGate** starts with a short, verifiable specification bef
 | [005](./005-openai-compatible-provider/spec.md) | OpenAI-Compatible Provider Adapter | Implemented |
 | [006](./006-rate-limiting/spec.md) | Per-Key RPM/TPM Rate Limiting | Implemented |
 | [007](./007-atomic-budget/spec.md) | Atomic Monthly Budget Enforcement | Implemented |
-| [008](./008-pii-guardrail/spec.md) | Pre-Flight PII Guardrail | Approved |
+| [008](./008-pii-guardrail/spec.md) | Pre-Flight PII Guardrail | Implemented |
