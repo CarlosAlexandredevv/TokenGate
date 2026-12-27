@@ -9,15 +9,17 @@ import (
 	"time"
 
 	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/budget"
 )
 
 type createAPIKeyRequest struct {
-	TenantID      string   `json:"tenant_id"`
-	Name          string   `json:"name"`
-	AllowedModels []string `json:"allowed_models"`
-	RPMLimit      *int     `json:"rpm_limit"`
-	TPMLimit      *int     `json:"tpm_limit"`
-	ExpiresAt     *string  `json:"expires_at"`
+	TenantID              string   `json:"tenant_id"`
+	Name                  string   `json:"name"`
+	AllowedModels         []string `json:"allowed_models"`
+	RPMLimit              *int     `json:"rpm_limit"`
+	TPMLimit              *int     `json:"tpm_limit"`
+	MonthlyBudgetMicroUSD *int64   `json:"monthly_budget_micro_usd"`
+	ExpiresAt             *string  `json:"expires_at"`
 }
 
 func requireAdminKey(adminAPIKey, route string, next http.HandlerFunc) http.HandlerFunc {
@@ -92,6 +94,11 @@ func handleCreateAPIKey(keys apikey.Store, clock func() time.Time) http.HandlerF
 			logAdminEvent(reqID, r.Method, "/admin/keys", http.StatusBadRequest, tenantID, "", "", "invalid_request_error", "invalid_request")
 			return
 		}
+		if err := validateOptionalBudget(req.MonthlyBudgetMicroUSD); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())
+			logAdminEvent(reqID, r.Method, "/admin/keys", http.StatusBadRequest, tenantID, "", "", "invalid_request_error", "invalid_request")
+			return
+		}
 
 		var expiresAt *time.Time
 		if req.ExpiresAt != nil {
@@ -137,9 +144,10 @@ func handleCreateAPIKey(keys apikey.Store, clock func() time.Time) http.HandlerF
 			KeyPrefix:     prefix,
 			KeyHash:       hash,
 			AllowedModels: allowedModels,
-			RPMLimit:      req.RPMLimit,
-			TPMLimit:      req.TPMLimit,
-			Status:        apikey.StatusActive,
+			RPMLimit:              req.RPMLimit,
+			TPMLimit:              req.TPMLimit,
+			MonthlyBudgetMicroUSD: req.MonthlyBudgetMicroUSD,
+			Status:                apikey.StatusActive,
 			CreatedAt:     now,
 			ExpiresAt:     expiresAt,
 		})
@@ -239,6 +247,16 @@ func validateOptionalRateLimit(field string, v *int) error {
 	}
 	if *v <= 0 || *v > math.MaxInt32 {
 		return errors.New(field + " must be an integer between 1 and 2147483647")
+	}
+	return nil
+}
+
+func validateOptionalBudget(v *int64) error {
+	if v == nil {
+		return nil
+	}
+	if *v <= 0 || *v > budget.MaxBudgetMicroUSD {
+		return errors.New("monthly_budget_micro_usd must be an integer between 1 and 9000000000000")
 	}
 	return nil
 }

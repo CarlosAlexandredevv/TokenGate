@@ -23,8 +23,13 @@ const (
 	defaultCBCooldown          = 30 * time.Second
 	defaultCBHalfOpenMaxProbes = 1
 	minDefaultCBProbeLease     = 10 * time.Second
-	defaultRPMLimit            = 60
-	defaultTPMLimit            = 100000
+	defaultRPMLimit                  = 60
+	defaultTPMLimit                  = 100000
+	defaultMonthlyBudgetMicroUSD     = int64(0)
+	maxMonthlyBudgetMicroUSD         = int64(9_000_000_000_000)
+	defaultInputPriceMicroUSDPer1M   = int64(1_000_000)
+	defaultOutputPriceMicroUSDPer1M  = int64(3_000_000)
+	maxPriceMicroUSDPer1M            = int64(1_000_000_000)
 )
 
 // MockTargetConfig holds per-target overrides for a named mock provider in FallbackChain.
@@ -62,10 +67,13 @@ type Config struct {
 	CBCooldown          time.Duration
 	CBHalfOpenMaxProbes int
 	CBProbeLease        time.Duration
-	DefaultRPMLimit     int
-	DefaultTPMLimit     int
-	MockTargets         map[string]MockTargetConfig
-	Targets             map[string]TargetConfig
+	DefaultRPMLimit                 int
+	DefaultTPMLimit                 int
+	DefaultMonthlyBudgetMicroUSD    int64
+	DefaultInputPriceMicroUSDPer1M  int64
+	DefaultOutputPriceMicroUSDPer1M int64
+	MockTargets                     map[string]MockTargetConfig
+	Targets                         map[string]TargetConfig
 }
 
 // Load reads and validates configuration from process environment variables.
@@ -166,6 +174,21 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
+	defaultBudgetVal, err := parseBoundedNonNegativeInt64(lookup, "DEFAULT_MONTHLY_BUDGET_MICRO_USD", defaultMonthlyBudgetMicroUSD, maxMonthlyBudgetMicroUSD)
+	if err != nil {
+		return Config{}, err
+	}
+
+	defaultInputPriceVal, err := parseBoundedNonNegativeInt64(lookup, "DEFAULT_INPUT_PRICE_MICRO_USD_PER_1M", defaultInputPriceMicroUSDPer1M, maxPriceMicroUSDPer1M)
+	if err != nil {
+		return Config{}, err
+	}
+
+	defaultOutputPriceVal, err := parseBoundedNonNegativeInt64(lookup, "DEFAULT_OUTPUT_PRICE_MICRO_USD_PER_1M", defaultOutputPriceMicroUSDPer1M, maxPriceMicroUSDPer1M)
+	if err != nil {
+		return Config{}, err
+	}
+
 	targets, mockTargets, err := parseTargets(lookup, fallbackChain, mockLatency, mockErrorStatus, trimmedMockResponseText)
 	if err != nil {
 		return Config{}, err
@@ -187,10 +210,13 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		CBCooldown:          cbCooldown,
 		CBHalfOpenMaxProbes: cbHalfOpenMaxProbes,
 		CBProbeLease:        cbProbeLease,
-		DefaultRPMLimit:     defaultRPMLimitVal,
-		DefaultTPMLimit:     defaultTPMLimitVal,
-		MockTargets:         mockTargets,
-		Targets:             targets,
+		DefaultRPMLimit:                 defaultRPMLimitVal,
+		DefaultTPMLimit:                 defaultTPMLimitVal,
+		DefaultMonthlyBudgetMicroUSD:    defaultBudgetVal,
+		DefaultInputPriceMicroUSDPer1M:  defaultInputPriceVal,
+		DefaultOutputPriceMicroUSDPer1M: defaultOutputPriceVal,
+		MockTargets:                     mockTargets,
+		Targets:                         targets,
 	}, nil
 }
 
@@ -278,6 +304,19 @@ func parseBoundedPositiveInt(lookup func(string) (string, bool), key string, fal
 	val, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil || val <= 0 || val > maxVal {
 		return 0, fmt.Errorf("invalid %s %q: must be an integer between 1 and %d", key, raw, maxVal)
+	}
+	return val, nil
+}
+
+func parseBoundedNonNegativeInt64(lookup func(string) (string, bool), key string, fallback, maxVal int64) (int64, error) {
+	raw, ok := lookup(key)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return fallback, nil
+	}
+
+	val, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || val < 0 || val > maxVal {
+		return 0, fmt.Errorf("invalid %s %q: must be an integer between 0 and %d", key, raw, maxVal)
 	}
 	return val, nil
 }

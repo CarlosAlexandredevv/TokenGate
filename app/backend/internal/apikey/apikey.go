@@ -35,10 +35,11 @@ type Record struct {
 	Name          string     `json:"name"`
 	KeyPrefix     string     `json:"key_prefix"`
 	KeyHash       string     `json:"-"`
-	AllowedModels []string   `json:"allowed_models"`
-	RPMLimit      *int       `json:"rpm_limit"`
-	TPMLimit      *int       `json:"tpm_limit"`
-	Status        string     `json:"status"`
+	AllowedModels         []string   `json:"allowed_models"`
+	RPMLimit              *int       `json:"rpm_limit"`
+	TPMLimit              *int       `json:"tpm_limit"`
+	MonthlyBudgetMicroUSD *int64     `json:"monthly_budget_micro_usd"`
+	Status                string     `json:"status"`
 	CreatedAt     time.Time  `json:"created_at"`
 	RevokedAt     *time.Time `json:"revoked_at"`
 	ExpiresAt     *time.Time `json:"expires_at"`
