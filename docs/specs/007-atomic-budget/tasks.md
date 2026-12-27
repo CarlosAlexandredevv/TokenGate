@@ -14,7 +14,7 @@
 
 - [x] **S1** Budget config, migration `003`, persistence, Admin API, effective budget, and pricing math/cache - BUD-01..06
   Where: `app/backend/internal/config/config.go`, `app/backend/internal/store/migrations/003_add_atomic_budget.sql`, `app/backend/internal/apikey/apikey.go`, `app/backend/internal/apikey/postgres.go`, `app/backend/internal/handler/admin.go`, `app/backend/internal/budget/budget.go`, `app/backend/internal/budget/pricing.go`, `app/backend/internal/budget/postgres.go` (and corresponding `*_test.go`)
-- [ ] **S2** Atomic Redis Lua budget enforcer (`reserveScript`, `hydrateScript`, epoch guard, concurrency, rollover) - BUD-07, BUD-08, BUD-14
+- [x] **S2** Atomic Redis Lua budget enforcer (`reserveScript`, `hydrateScript`, epoch guard, concurrency, rollover) - BUD-07, BUD-08, BUD-14
   Where: `app/backend/internal/budget/enforcer.go`, `app/backend/internal/budget/enforcer_test.go`
 - [ ] **S3** Chat completion budget enforcement (`402`, `503` fail-closed, headers, pre-flight ordering, TPM refund on reject) and gateway wiring - BUD-09, BUD-10, BUD-15
   Where: `app/backend/internal/handler/health.go`, `app/backend/internal/handler/chat.go`, `app/backend/cmd/gateway/main.go` (and `handler`/`gateway` tests)
