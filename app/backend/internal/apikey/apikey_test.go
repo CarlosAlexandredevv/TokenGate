@@ -117,3 +117,17 @@ func TestBUD03RecordBudgetJSON(t *testing.T) {
 		t.Errorf("expected explicit monthly_budget_micro_usd:null, got ok=%v v=%v", ok, v)
 	}
 }
+
+func TestPII03RecordPIIPolicyJSON(t *testing.T) {
+	raw, err := json.Marshal(Record{ID: "k1", Status: StatusActive})
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if v, ok := m["pii_policy"]; !ok || v != nil {
+		t.Errorf("expected explicit pii_policy:null, got ok=%v v=%v", ok, v)
+	}
+}

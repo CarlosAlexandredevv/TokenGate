@@ -31,11 +31,11 @@
 
 ## Handoff
 
-- **Feature**: `docs/specs/007-atomic-budget/`
-- **Phase / Slice**: Complete (Verifier finding closed by `f19dde3`, `check_proofs` 17 pass / 0 fail; ready for push/PR when approved)
-- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007` (`S1`–`S4` + fix `f19dde3`)
-- **In-progress**: none
-- **Next step**: Open PR for `feat/007-atomic-budget` when user approves push, or proceed to next Phase 2 spec (PII guardrail, SSE streaming, or async telemetry).
+- **Feature**: `docs/specs/008-pii-guardrail/`
+- **Phase / Slice**: Tasks (cold plan review complete, R1–R5 fixed; awaiting user approval of `tasks.md`)
+- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007` (merged to `main` via PRs #11 and #12)
+- **In-progress**: `008-pii-guardrail` (Tasks)
+- **Next step**: Approve `docs/specs/008-pii-guardrail/tasks.md`, then execute S1 → S2 → S3.
 - **Blockers**: none
-- **Uncommitted files**: none
-- **Branch**: `feat/007-atomic-budget`
+- **Uncommitted files**: `docs/specs/008-pii-guardrail/`, `docs/specs/README.md`, `docs/specs/STATE.md`
+- **Branch**: `feat/008-pii-guardrail`

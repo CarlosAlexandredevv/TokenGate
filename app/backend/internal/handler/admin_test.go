@@ -517,3 +517,101 @@ func TestBUD03BUD04AdminKeyBudget(t *testing.T) {
 		}
 	})
 }
+
+func TestPII03PII04AdminKeyPIIPolicy(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+
+	t.Run("PII-03 persists canonical pii_policy and returns it on create, list, and revoke", func(t *testing.T) {
+		store := newMemoryKeyStore()
+		mux := NewMux(newTestExecutor(t, provider.NewMock(provider.MockConfig{})), store, testAdminKey, WithClock(func() time.Time { return now }))
+
+		rrCreate := httptest.NewRecorder()
+		mux.ServeHTTP(rrCreate, newAdminReq(http.MethodPost, "/admin/keys", `{"tenant_id":"t1","name":"redacted","pii_policy":" Redact "}`, "Bearer "+testAdminKey))
+		if rrCreate.Code != http.StatusCreated {
+			t.Fatalf("create status = %d, want 201; body=%s", rrCreate.Code, rrCreate.Body.String())
+		}
+		var created apikey.CreateResponse
+		if err := json.Unmarshal(rrCreate.Body.Bytes(), &created); err != nil {
+			t.Fatalf("decode create: %v", err)
+		}
+		if created.PIIPolicy == nil || *created.PIIPolicy != "redact" {
+			t.Fatalf("created pii_policy = %v, want redact", created.PIIPolicy)
+		}
+
+		rrNull := httptest.NewRecorder()
+		mux.ServeHTTP(rrNull, newAdminReq(http.MethodPost, "/admin/keys", `{"tenant_id":"t1","name":"inherit-null","pii_policy":null}`, "Bearer "+testAdminKey))
+		if rrNull.Code != http.StatusCreated {
+			t.Fatalf("create null status = %d, want 201; body=%s", rrNull.Code, rrNull.Body.String())
+		}
+
+		rrOmit := httptest.NewRecorder()
+		mux.ServeHTTP(rrOmit, newAdminReq(http.MethodPost, "/admin/keys", `{"tenant_id":"t1","name":"inherit-omit"}`, "Bearer "+testAdminKey))
+		if rrOmit.Code != http.StatusCreated {
+			t.Fatalf("create omit status = %d, want 201; body=%s", rrOmit.Code, rrOmit.Body.String())
+		}
+
+		rrList := httptest.NewRecorder()
+		mux.ServeHTTP(rrList, newAdminReq(http.MethodGet, "/admin/keys", "", "Bearer "+testAdminKey))
+		if rrList.Code != http.StatusOK {
+			t.Fatalf("list status = %d, want 200", rrList.Code)
+		}
+		var listResp apikey.ListResponse
+		if err := json.Unmarshal(rrList.Body.Bytes(), &listResp); err != nil {
+			t.Fatalf("decode list: %v", err)
+		}
+		var foundRedact, foundNull, foundOmit bool
+		for _, rec := range listResp.Data {
+			if rec.ID == created.ID && rec.PIIPolicy != nil && *rec.PIIPolicy == "redact" {
+				foundRedact = true
+			}
+			if rec.Name == "inherit-null" && rec.PIIPolicy == nil {
+				foundNull = true
+			}
+			if rec.Name == "inherit-omit" && rec.PIIPolicy == nil {
+				foundOmit = true
+			}
+		}
+		if !foundRedact || !foundNull || !foundOmit {
+			t.Fatalf("list missing expected pii_policy fields: %+v", listResp.Data)
+		}
+
+		rrRev := httptest.NewRecorder()
+		mux.ServeHTTP(rrRev, newAdminReq(http.MethodPost, "/admin/keys/"+created.ID+"/revoke", "", "Bearer "+testAdminKey))
+		if rrRev.Code != http.StatusOK {
+			t.Fatalf("revoke status = %d, want 200; body=%s", rrRev.Code, rrRev.Body.String())
+		}
+		var revoked apikey.Record
+		if err := json.Unmarshal(rrRev.Body.Bytes(), &revoked); err != nil {
+			t.Fatalf("decode revoke: %v", err)
+		}
+		if revoked.PIIPolicy == nil || *revoked.PIIPolicy != "redact" {
+			t.Errorf("revoke pii_policy = %v, want redact", revoked.PIIPolicy)
+		}
+	})
+
+	t.Run("PII-04 rejects blank or unknown non-null pii_policy with 400", func(t *testing.T) {
+		store := newMemoryKeyStore()
+		mux := NewMux(newTestExecutor(t, provider.NewMock(provider.MockConfig{})), store, testAdminKey, WithClock(func() time.Time { return now }))
+
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{name: "empty", body: `{"tenant_id":"t1","name":"k","pii_policy":""}`},
+			{name: "whitespace", body: `{"tenant_id":"t1","name":"k","pii_policy":"   "}`},
+			{name: "unknown", body: `{"tenant_id":"t1","name":"k","pii_policy":"warn"}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rr := httptest.NewRecorder()
+				mux.ServeHTTP(rr, newAdminReq(http.MethodPost, "/admin/keys", tc.body, "Bearer "+testAdminKey))
+				if rr.Code != http.StatusBadRequest {
+					t.Fatalf("status = %d, want 400; body=%s", rr.Code, rr.Body.String())
+				}
+				assertErrorEnvelope(t, rr, "invalid_request_error", "invalid_request")
+			})
+		}
+		if len(store.records) != 0 {
+			t.Errorf("expected 0 stored keys after invalid pii_policy, got %d", len(store.records))
+		}
+	})
+}
