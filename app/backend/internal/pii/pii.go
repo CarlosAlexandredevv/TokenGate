@@ -219,13 +219,13 @@ func detect(text string) []candidate {
 		groups := digitGroups(text, run[0], run[1])
 		for i := 0; i < len(groups); i++ {
 			var b strings.Builder
-			maxGroupLen := 0
+			containsIdentifierGroup := false
 			for j := i; j < len(groups); j++ {
 				g := text[groups[j].start:groups[j].end]
-				if len(g) > maxGroupLen {
-					maxGroupLen = len(g)
+				if validCPF(g) || validCNPJ(g) {
+					containsIdentifierGroup = true
 				}
-				if j > i && maxGroupLen > 8 {
+				if j > i && containsIdentifierGroup {
 					break
 				}
 				b.WriteString(g)
@@ -283,7 +283,11 @@ func detect(text string) []candidate {
 		if !hasPhoneDelimiter(raw) {
 			continue
 		}
-		cands = append(cands, candidate{start: idx[0], end: idx[1], priority: 5, typ: TypePhone, normalized: digitsOnly(raw)})
+		digits := digitsOnly(raw)
+		if allSameDigit(digits) {
+			continue
+		}
+		cands = append(cands, candidate{start: idx[0], end: idx[1], priority: 5, typ: TypePhone, normalized: digits})
 	}
 	for _, run := range reE164Run.FindAllStringIndex(text, -1) {
 		if run[0] > 0 && (isDigit(text[run[0]-1]) || text[run[0]-1] == '+') {
@@ -301,7 +305,11 @@ func detect(text string) []candidate {
 				break
 			}
 			if n >= 10 {
-				cands = append(cands, candidate{start: run[0], end: groups[j].end, priority: 5, typ: TypePhone, normalized: b.String()})
+				digits := b.String()
+				if allSameDigit(digits) {
+					continue
+				}
+				cands = append(cands, candidate{start: run[0], end: groups[j].end, priority: 5, typ: TypePhone, normalized: digits})
 			}
 		}
 	}

@@ -77,7 +77,7 @@ func TestPII06CPFAndCNPJValidation(t *testing.T) {
 	t.Run("PII-06 ignores invalid check digits, repeated digits, and oversized numeric tokens", func(t *testing.T) {
 		msgs := []provider.Message{{
 			Role:    "user",
-			Content: "bad cpf 529.982.247-26 111.111.111-11 00000000000; bad cnpj 11.222.333/0001-82 11111111111111 112223330001810",
+			Content: "bad cpf 529.982.247-26; 111.111.111-11; 00000000000; bad cnpj 11.222.333/0001-82; 11111111111111; 112223330001810",
 		}}
 		res := Evaluate(msgs, PolicyBlock)
 		if res.Action != ActionNone || res.Count != 0 {
@@ -98,6 +98,11 @@ func TestPII07CreditCardEmailAndPhone(t *testing.T) {
 			{"trailing cvv", "4532 0151 1283 0366 123", "[CREDIT_CARD_1] 123"},
 			{"trailing expiry year", "4532 0151 1283 0366 2028", "[CREDIT_CARD_1] 2028"},
 			{"plus prefixed 16-digit", "+4532 0151 1283 0366", "+[CREDIT_CARD_1]"},
+			{"group over 8 (12+4)", "card 411111111111-1111", "card [CREDIT_CARD_1]"},
+			{"group over 8 (4+12)", "card 4111 111111111111", "card [CREDIT_CARD_1]"},
+			{"group over 8 (6+10)", "card 411111-1111111111", "card [CREDIT_CARD_1]"},
+			{"group over 8 (4+9+3)", "card 4111-111111111-111", "card [CREDIT_CARD_1]"},
+			{"year prefix before valid cpf", "2026-52998224725", "2026-[CPF_1]"},
 			{"invalid luhn and repeated", "4532 0151 1283 0367 4444444444444444", "4532 0151 1283 0367 4444444444444444"},
 			{"blob over 19 digits", "45320151128303661234", "45320151128303661234"},
 		} {
@@ -125,6 +130,9 @@ func TestPII07CreditCardEmailAndPhone(t *testing.T) {
 			{"bare 11-digit order id", "pedido 12345678901 ok", "pedido 12345678901 ok"},
 			{"bare 10-digit order id", "pedido 1134567890 ok", "pedido 1134567890 ok"},
 			{"adjacent phones", "(11) 98765-4321, (21) 3456-7890", "[PHONE_1], [PHONE_2]"},
+			{"repeated br hyphen", "ref 5555-5555-5555-5555", "ref 5555-5555-5555-5555"},
+			{"repeated br parens", "(55) 5555-5555 (22) 2222-2222 (33) 3333-3333 (44) 4444-4444", "(55) 5555-5555 (22) 2222-2222 (33) 3333-3333 (44) 4444-4444"},
+			{"repeated e164", "+5555555555555 +111111111111", "+5555555555555 +111111111111"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				res := Evaluate([]provider.Message{{Role: "user", Content: tc.in}}, PolicyRedact)

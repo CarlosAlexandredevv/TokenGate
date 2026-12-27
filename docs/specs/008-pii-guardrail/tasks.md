@@ -24,5 +24,5 @@
 The feature's live state, written as it happens - a compaction gives no warning.
 
 **Settled mid-build:** none
-**Dispatched:** Cold Plan Reviewer (`review.md` - returned 1 Blocker, 4 Majors; all 5 fixed in `design.md`)
+**Dispatched:** Cold Plan Reviewer (`review.md` - returned 1 Blocker, 4 Majors; all 5 fixed in `design.md`); Verifier at `38ff70d` (returned - FAIL, 2 findings)
 **Walked:** none
