@@ -20,3 +20,6 @@ Every feature in **TokenGate** starts with a short, verifiable specification bef
 | [003](./003-fallback-and-circuit-breaker/spec.md) | Fallback Chains and Redis-Backed Circuit Breaker | Implemented |
 | [004](./004-virtual-api-keys/spec.md) | Virtual API Keys (Hashing, Scoping, Revocation) | Implemented |
 | [005](./005-openai-compatible-provider/spec.md) | OpenAI-Compatible Provider Adapter | Implemented |
+| [006](./006-rate-limiting/spec.md) | Per-Key RPM/TPM Rate Limiting | Implemented |
+| [007](./007-atomic-budget/spec.md) | Atomic Monthly Budget Enforcement | Implemented |
+| [008](./008-pii-guardrail/spec.md) | Pre-Flight PII Guardrail | Implemented |

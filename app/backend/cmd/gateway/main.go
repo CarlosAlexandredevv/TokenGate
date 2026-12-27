@@ -121,6 +121,7 @@ func run() error {
 			handler.WithBudgetEnforcer(budgetEnforcer, budget.Defaults{
 				MonthlyBudgetMicroUSD: cfg.DefaultMonthlyBudgetMicroUSD,
 			}),
+			handler.WithDefaultPIIPolicy(cfg.DefaultPIIPolicy),
 		),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,

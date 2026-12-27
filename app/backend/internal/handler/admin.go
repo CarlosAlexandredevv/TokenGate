@@ -10,6 +10,7 @@ import (
 
 	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/budget"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/pii"
 )
 
 type createAPIKeyRequest struct {
@@ -19,6 +20,7 @@ type createAPIKeyRequest struct {
 	RPMLimit              *int     `json:"rpm_limit"`
 	TPMLimit              *int     `json:"tpm_limit"`
 	MonthlyBudgetMicroUSD *int64   `json:"monthly_budget_micro_usd"`
+	PIIPolicy             *string  `json:"pii_policy"`
 	ExpiresAt             *string  `json:"expires_at"`
 }
 
@@ -100,6 +102,17 @@ func handleCreateAPIKey(keys apikey.Store, clock func() time.Time) http.HandlerF
 			return
 		}
 
+		var piiPolicy *string
+		if req.PIIPolicy != nil {
+			canonical, err := pii.ParsePolicy(*req.PIIPolicy)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())
+				logAdminEvent(reqID, r.Method, "/admin/keys", http.StatusBadRequest, tenantID, "", "", "invalid_request_error", "invalid_request")
+				return
+			}
+			piiPolicy = &canonical
+		}
+
 		var expiresAt *time.Time
 		if req.ExpiresAt != nil {
 			rawExp := strings.TrimSpace(*req.ExpiresAt)
@@ -147,6 +160,7 @@ func handleCreateAPIKey(keys apikey.Store, clock func() time.Time) http.HandlerF
 			RPMLimit:              req.RPMLimit,
 			TPMLimit:              req.TPMLimit,
 			MonthlyBudgetMicroUSD: req.MonthlyBudgetMicroUSD,
+			PIIPolicy:             piiPolicy,
 			Status:                apikey.StatusActive,
 			CreatedAt:             now,
 			ExpiresAt:             expiresAt,

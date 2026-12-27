@@ -139,3 +139,28 @@ func TestBUD02AtomicBudgetMigration(t *testing.T) {
 		}
 	})
 }
+
+func TestPII02PIIPolicyMigration(t *testing.T) {
+	t.Run("PII-02 embeds 004_add_api_key_pii_policy.sql adding nullable pii_policy check column", func(t *testing.T) {
+		files, err := loadMigrations()
+		if err != nil {
+			t.Fatalf("loadMigrations: %v", err)
+		}
+		if len(files) < 4 {
+			t.Fatalf("expected at least 4 migrations, got %d", len(files))
+		}
+		m := files[3]
+		if m.version != "004_add_api_key_pii_policy.sql" {
+			t.Fatalf("fourth migration = %q, want 004_add_api_key_pii_policy.sql", m.version)
+		}
+		for _, want := range []string{
+			"ALTER TABLE api_keys",
+			"ADD COLUMN IF NOT EXISTS pii_policy TEXT",
+			"CHECK (pii_policy IS NULL OR pii_policy IN ('off', 'block', 'redact'))",
+		} {
+			if !strings.Contains(m.sql, want) {
+				t.Errorf("migration SQL missing %q:\n%s", want, m.sql)
+			}
+		}
+	})
+}

@@ -583,3 +583,50 @@ func TestBudgetDefaultsConfig(t *testing.T) {
 		}
 	})
 }
+
+func TestPII01DefaultPIIPolicyConfig(t *testing.T) {
+	t.Run("PII-01 defaults DEFAULT_PII_POLICY to off and normalizes valid values", func(t *testing.T) {
+		cfg, err := LoadFrom(mapLookup(baseEnv()))
+		if err != nil {
+			t.Fatalf("LoadFrom defaults: %v", err)
+		}
+		if cfg.DefaultPIIPolicy != "off" {
+			t.Errorf("DefaultPIIPolicy = %q, want off", cfg.DefaultPIIPolicy)
+		}
+
+		for _, tc := range []struct {
+			raw  string
+			want string
+		}{
+			{"", "off"},
+			{"   ", "off"},
+			{" OFF ", "off"},
+			{"Block", "block"},
+			{" redact\t", "redact"},
+		} {
+			env := baseEnv()
+			env["DEFAULT_PII_POLICY"] = tc.raw
+			got, err := LoadFrom(mapLookup(env))
+			if err != nil {
+				t.Fatalf("LoadFrom(%q): %v", tc.raw, err)
+			}
+			if got.DefaultPIIPolicy != tc.want {
+				t.Errorf("DefaultPIIPolicy(%q) = %q, want %q", tc.raw, got.DefaultPIIPolicy, tc.want)
+			}
+		}
+	})
+
+	t.Run("PII-01 fails startup with env var name for invalid DEFAULT_PII_POLICY", func(t *testing.T) {
+		for _, bad := range []string{"warn", "mask", "strict"} {
+			env := baseEnv()
+			env["DEFAULT_PII_POLICY"] = bad
+			_, err := LoadFrom(mapLookup(env))
+			if err == nil {
+				t.Fatalf("expected error for DEFAULT_PII_POLICY=%q, got nil", bad)
+			}
+			if !strings.Contains(err.Error(), "DEFAULT_PII_POLICY") {
+				t.Errorf("error = %q, want DEFAULT_PII_POLICY", err.Error())
+			}
+		}
+	})
+}

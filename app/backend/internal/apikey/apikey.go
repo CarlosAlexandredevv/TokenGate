@@ -39,6 +39,7 @@ type Record struct {
 	RPMLimit              *int       `json:"rpm_limit"`
 	TPMLimit              *int       `json:"tpm_limit"`
 	MonthlyBudgetMicroUSD *int64     `json:"monthly_budget_micro_usd"`
+	PIIPolicy             *string    `json:"pii_policy"`
 	Status                string     `json:"status"`
 	CreatedAt             time.Time  `json:"created_at"`
 	RevokedAt             *time.Time `json:"revoked_at"`

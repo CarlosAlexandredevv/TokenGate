@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/pii"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 )
 
@@ -72,6 +73,7 @@ type Config struct {
 	DefaultMonthlyBudgetMicroUSD    int64
 	DefaultInputPriceMicroUSDPer1M  int64
 	DefaultOutputPriceMicroUSDPer1M int64
+	DefaultPIIPolicy                string
 	MockTargets                     map[string]MockTargetConfig
 	Targets                         map[string]TargetConfig
 }
@@ -189,6 +191,11 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
+	defaultPIIPolicy, err := parsePIIPolicy(lookup)
+	if err != nil {
+		return Config{}, err
+	}
+
 	targets, mockTargets, err := parseTargets(lookup, fallbackChain, mockLatency, mockErrorStatus, trimmedMockResponseText)
 	if err != nil {
 		return Config{}, err
@@ -215,6 +222,7 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		DefaultMonthlyBudgetMicroUSD:    defaultBudgetVal,
 		DefaultInputPriceMicroUSDPer1M:  defaultInputPriceVal,
 		DefaultOutputPriceMicroUSDPer1M: defaultOutputPriceVal,
+		DefaultPIIPolicy:                defaultPIIPolicy,
 		MockTargets:                     mockTargets,
 		Targets:                         targets,
 	}, nil
@@ -419,6 +427,18 @@ func parseTargets(lookup func(string) (string, bool), chain []string, defaultLat
 		}
 	}
 	return targets, mockTargets, nil
+}
+
+func parsePIIPolicy(lookup func(string) (string, bool)) (string, error) {
+	raw, ok := lookup("DEFAULT_PII_POLICY")
+	if !ok || strings.TrimSpace(raw) == "" {
+		return pii.PolicyOff, nil
+	}
+	policy, err := pii.ParsePolicy(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid DEFAULT_PII_POLICY %q: must be one of off, block, redact", raw)
+	}
+	return policy, nil
 }
 
 func parseRequiredURL(lookup func(string) (string, bool), key string, allowedSchemes ...string) (string, error) {

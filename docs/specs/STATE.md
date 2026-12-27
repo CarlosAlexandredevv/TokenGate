@@ -31,11 +31,11 @@
 
 ## Handoff
 
-- **Feature**: `docs/specs/007-atomic-budget/`
-- **Phase / Slice**: Complete (Verifier finding closed by `f19dde3`, `check_proofs` 17 pass / 0 fail; ready for push/PR when approved)
-- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007` (`S1`–`S4` + fix `f19dde3`)
+- **Feature**: `docs/specs/008-pii-guardrail/`
+- **Phase / Slice**: Complete (Verifier findings closed by `88a0a14`; ready for push/PR when approved)
+- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007`, `008` (`S1`–`S3` + fix `88a0a14`)
 - **In-progress**: none
-- **Next step**: Open PR for `feat/007-atomic-budget` when user approves push, or proceed to next Phase 2 spec (PII guardrail, SSE streaming, or async telemetry).
+- **Next step**: Open PR for `feat/008-pii-guardrail` when user approves push, then proceed to next Phase 2 spec (SSE streaming or async telemetry worker).
 - **Blockers**: none
 - **Uncommitted files**: none
-- **Branch**: `feat/007-atomic-budget`
+- **Branch**: `feat/008-pii-guardrail`
