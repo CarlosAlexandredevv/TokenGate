@@ -526,3 +526,60 @@ func TestRateLimitDefaultsConfig(t *testing.T) {
 		}
 	})
 }
+
+func TestBudgetDefaultsConfig(t *testing.T) {
+	t.Run("BUD-01 defaults budget to 0 and input/output prices to 1000000/3000000", func(t *testing.T) {
+		cfg, err := LoadFrom(mapLookup(baseEnv()))
+		if err != nil {
+			t.Fatalf("LoadFrom defaults: %v", err)
+		}
+		if cfg.DefaultMonthlyBudgetMicroUSD != 0 {
+			t.Errorf("DefaultMonthlyBudgetMicroUSD = %d, want 0", cfg.DefaultMonthlyBudgetMicroUSD)
+		}
+		if cfg.DefaultInputPriceMicroUSDPer1M != 1_000_000 || cfg.DefaultOutputPriceMicroUSDPer1M != 3_000_000 {
+			t.Errorf("prices = %d/%d, want 1000000/3000000", cfg.DefaultInputPriceMicroUSDPer1M, cfg.DefaultOutputPriceMicroUSDPer1M)
+		}
+
+		env := baseEnv()
+		env["DEFAULT_MONTHLY_BUDGET_MICRO_USD"] = " 9000000000000 "
+		env["DEFAULT_INPUT_PRICE_MICRO_USD_PER_1M"] = "0"
+		env["DEFAULT_OUTPUT_PRICE_MICRO_USD_PER_1M"] = "1000000000"
+		custom, err := LoadFrom(mapLookup(env))
+		if err != nil {
+			t.Fatalf("LoadFrom custom: %v", err)
+		}
+		if custom.DefaultMonthlyBudgetMicroUSD != 9_000_000_000_000 || custom.DefaultInputPriceMicroUSDPer1M != 0 || custom.DefaultOutputPriceMicroUSDPer1M != 1_000_000_000 {
+			t.Errorf("unexpected custom budget config: %+v", custom)
+		}
+	})
+
+	t.Run("BUD-01 rejects non-integer, negative, and out-of-bounds budget/price env vars", func(t *testing.T) {
+		cases := []struct {
+			key string
+			val string
+		}{
+			{key: "DEFAULT_MONTHLY_BUDGET_MICRO_USD", val: "abc"},
+			{key: "DEFAULT_MONTHLY_BUDGET_MICRO_USD", val: "-1"},
+			{key: "DEFAULT_MONTHLY_BUDGET_MICRO_USD", val: "9000000000001"},
+			{key: "DEFAULT_INPUT_PRICE_MICRO_USD_PER_1M", val: "1.5"},
+			{key: "DEFAULT_INPUT_PRICE_MICRO_USD_PER_1M", val: "-1"},
+			{key: "DEFAULT_INPUT_PRICE_MICRO_USD_PER_1M", val: "1000000001"},
+			{key: "DEFAULT_OUTPUT_PRICE_MICRO_USD_PER_1M", val: "nope"},
+			{key: "DEFAULT_OUTPUT_PRICE_MICRO_USD_PER_1M", val: "-5"},
+			{key: "DEFAULT_OUTPUT_PRICE_MICRO_USD_PER_1M", val: "1000000001"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.key+"="+tc.val, func(t *testing.T) {
+				env := baseEnv()
+				env[tc.key] = tc.val
+				_, err := LoadFrom(mapLookup(env))
+				if err == nil {
+					t.Fatalf("expected error for %s=%q, got nil", tc.key, tc.val)
+				}
+				if !strings.Contains(err.Error(), tc.key) {
+					t.Errorf("error = %q, want env var name %q", err.Error(), tc.key)
+				}
+			})
+		}
+	})
+}

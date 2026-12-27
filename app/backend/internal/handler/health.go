@@ -6,14 +6,17 @@ import (
 	"time"
 
 	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/budget"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/ratelimit"
 )
 
 type muxConfig struct {
-	clock         func() time.Time
-	rateLimiter   ratelimit.Limiter
-	defaultLimits ratelimit.Limits
+	clock          func() time.Time
+	rateLimiter    ratelimit.Limiter
+	defaultLimits  ratelimit.Limits
+	budgetEnforcer budget.Enforcer
+	budgetDefaults budget.Defaults
 }
 
 // Option customizes NewMux behavior (used for deterministic clocks and rate limiting).
@@ -36,6 +39,14 @@ func WithRateLimiter(limiter ratelimit.Limiter, defaults ratelimit.Limits) Optio
 	}
 }
 
+// WithBudgetEnforcer enables per-API-key monthly USD budget enforcement on POST /v1/chat/completions.
+func WithBudgetEnforcer(enforcer budget.Enforcer, defaults budget.Defaults) Option {
+	return func(cfg *muxConfig) {
+		cfg.budgetEnforcer = enforcer
+		cfg.budgetDefaults = defaults
+	}
+}
+
 // NewMux wires all gateway HTTP routes with fail-closed virtual API key auth.
 func NewMux(exec *fallback.Executor, keys apikey.Store, adminAPIKey string, opts ...Option) *http.ServeMux {
 	cfg := muxConfig{clock: time.Now}
@@ -46,7 +57,7 @@ func NewMux(exec *fallback.Executor, keys apikey.Store, adminAPIKey string, opts
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealth)
-	mux.HandleFunc("POST /v1/chat/completions", requireAPIKey(keys, cfg.clock, handleChatCompletionsWithRateLimiter(exec, cfg.rateLimiter, cfg.defaultLimits)))
+	mux.HandleFunc("POST /v1/chat/completions", requireAPIKey(keys, cfg.clock, handleChatCompletionsWithGovernance(exec, cfg.rateLimiter, cfg.defaultLimits, cfg.budgetEnforcer, cfg.budgetDefaults)))
 	mux.HandleFunc("POST /admin/keys", requireAdminKey(adminAPIKey, "/admin/keys", handleCreateAPIKey(keys, cfg.clock)))
 	mux.HandleFunc("GET /admin/keys", requireAdminKey(adminAPIKey, "/admin/keys", handleListAPIKeys(keys)))
 	mux.HandleFunc("POST /admin/keys/{id}/revoke", requireAdminKey(adminAPIKey, "/admin/keys/{id}/revoke", handleRevokeAPIKey(keys, cfg.clock)))

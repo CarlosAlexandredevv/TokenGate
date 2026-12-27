@@ -105,3 +105,37 @@ func TestRL02RateLimitMigration(t *testing.T) {
 		}
 	})
 }
+
+func TestBUD02AtomicBudgetMigration(t *testing.T) {
+	t.Run("BUD-02 embeds 003_add_atomic_budget.sql with budget column, seeded model_pricing, and budget_usage", func(t *testing.T) {
+		files, err := loadMigrations()
+		if err != nil {
+			t.Fatalf("loadMigrations: %v", err)
+		}
+		if len(files) < 3 {
+			t.Fatalf("expected at least 3 migrations, got %d", len(files))
+		}
+		m := files[2]
+		if m.version != "003_add_atomic_budget.sql" {
+			t.Fatalf("third migration = %q, want 003_add_atomic_budget.sql", m.version)
+		}
+		for _, want := range []string{
+			"ADD COLUMN IF NOT EXISTS monthly_budget_micro_usd BIGINT",
+			"CHECK (monthly_budget_micro_usd IS NULL OR monthly_budget_micro_usd > 0)",
+			"CREATE TABLE IF NOT EXISTS model_pricing",
+			"PRIMARY KEY (model, effective_from)",
+			"('mock', 0, 0,",
+			"('gpt-4o-mini', 150000, 600000,",
+			"('gpt-4o', 2500000, 10000000,",
+			"('gpt-4.1-mini', 400000, 1600000,",
+			"CREATE TABLE IF NOT EXISTS budget_usage",
+			"PRIMARY KEY (key_id, billing_month)",
+			"spent_micro_usd       BIGINT NOT NULL DEFAULT 0 CHECK (spent_micro_usd >= 0)",
+			"soft_limit_alerted_at TIMESTAMPTZ",
+		} {
+			if !strings.Contains(m.sql, want) {
+				t.Errorf("migration SQL missing %q:\n%s", want, m.sql)
+			}
+		}
+	})
+}

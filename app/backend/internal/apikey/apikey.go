@@ -30,18 +30,19 @@ var (
 
 // Record represents a virtual API key row. KeyHash is excluded from JSON output.
 type Record struct {
-	ID            string     `json:"id"`
-	TenantID      string     `json:"tenant_id"`
-	Name          string     `json:"name"`
-	KeyPrefix     string     `json:"key_prefix"`
-	KeyHash       string     `json:"-"`
-	AllowedModels []string   `json:"allowed_models"`
-	RPMLimit      *int       `json:"rpm_limit"`
-	TPMLimit      *int       `json:"tpm_limit"`
-	Status        string     `json:"status"`
-	CreatedAt     time.Time  `json:"created_at"`
-	RevokedAt     *time.Time `json:"revoked_at"`
-	ExpiresAt     *time.Time `json:"expires_at"`
+	ID                    string     `json:"id"`
+	TenantID              string     `json:"tenant_id"`
+	Name                  string     `json:"name"`
+	KeyPrefix             string     `json:"key_prefix"`
+	KeyHash               string     `json:"-"`
+	AllowedModels         []string   `json:"allowed_models"`
+	RPMLimit              *int       `json:"rpm_limit"`
+	TPMLimit              *int       `json:"tpm_limit"`
+	MonthlyBudgetMicroUSD *int64     `json:"monthly_budget_micro_usd"`
+	Status                string     `json:"status"`
+	CreatedAt             time.Time  `json:"created_at"`
+	RevokedAt             *time.Time `json:"revoked_at"`
+	ExpiresAt             *time.Time `json:"expires_at"`
 }
 
 // CreateResponse exposes the plaintext APIKey exactly once on creation.

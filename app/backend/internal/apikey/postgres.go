@@ -37,9 +37,9 @@ func (s *PostgresStore) Create(ctx context.Context, rec Record) (Record, error) 
 	}
 
 	const query = `
-INSERT INTO api_keys (id, tenant_id, name, key_prefix, key_hash, allowed_models, rpm_limit, tpm_limit, status, created_at, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-RETURNING id, tenant_id, name, key_prefix, key_hash, allowed_models, rpm_limit, tpm_limit, status, created_at, revoked_at, expires_at`
+INSERT INTO api_keys (id, tenant_id, name, key_prefix, key_hash, allowed_models, rpm_limit, tpm_limit, monthly_budget_micro_usd, status, created_at, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+RETURNING id, tenant_id, name, key_prefix, key_hash, allowed_models, rpm_limit, tpm_limit, monthly_budget_micro_usd, status, created_at, revoked_at, expires_at`
 
 	created, err := scanRecord(s.pool.QueryRow(qctx, query,
 		rec.ID,
@@ -50,6 +50,7 @@ RETURNING id, tenant_id, name, key_prefix, key_hash, allowed_models, rpm_limit, 
 		models,
 		rec.RPMLimit,
 		rec.TPMLimit,
+		rec.MonthlyBudgetMicroUSD,
 		rec.Status,
 		rec.CreatedAt.UTC(),
 		rec.ExpiresAt,
@@ -69,7 +70,7 @@ func (s *PostgresStore) GetByHash(ctx context.Context, hash string) (Record, err
 	defer cancel()
 
 	const query = `
-SELECT id, tenant_id, name, key_prefix, key_hash, allowed_models, rpm_limit, tpm_limit, status, created_at, revoked_at, expires_at
+SELECT id, tenant_id, name, key_prefix, key_hash, allowed_models, rpm_limit, tpm_limit, monthly_budget_micro_usd, status, created_at, revoked_at, expires_at
 FROM api_keys
 WHERE key_hash = $1`
 
@@ -93,14 +94,14 @@ func (s *PostgresStore) List(ctx context.Context, tenantID string) ([]Record, er
 	)
 	if tenantID != "" {
 		const query = `
-SELECT id, tenant_id, name, key_prefix, key_hash, allowed_models, rpm_limit, tpm_limit, status, created_at, revoked_at, expires_at
+SELECT id, tenant_id, name, key_prefix, key_hash, allowed_models, rpm_limit, tpm_limit, monthly_budget_micro_usd, status, created_at, revoked_at, expires_at
 FROM api_keys
 WHERE tenant_id = $1
 ORDER BY created_at DESC`
 		rows, err = s.pool.Query(qctx, query, tenantID)
 	} else {
 		const query = `
-SELECT id, tenant_id, name, key_prefix, key_hash, allowed_models, rpm_limit, tpm_limit, status, created_at, revoked_at, expires_at
+SELECT id, tenant_id, name, key_prefix, key_hash, allowed_models, rpm_limit, tpm_limit, monthly_budget_micro_usd, status, created_at, revoked_at, expires_at
 FROM api_keys
 ORDER BY created_at DESC`
 		rows, err = s.pool.Query(qctx, query)
@@ -132,7 +133,7 @@ func (s *PostgresStore) Revoke(ctx context.Context, id string, now time.Time) (R
 UPDATE api_keys
 SET status = 'revoked', revoked_at = COALESCE(revoked_at, $2)
 WHERE id = $1
-RETURNING id, tenant_id, name, key_prefix, key_hash, allowed_models, rpm_limit, tpm_limit, status, created_at, revoked_at, expires_at`
+RETURNING id, tenant_id, name, key_prefix, key_hash, allowed_models, rpm_limit, tpm_limit, monthly_budget_micro_usd, status, created_at, revoked_at, expires_at`
 
 	rec, err := scanRecord(s.pool.QueryRow(qctx, query, id, now.UTC()))
 	if err != nil {
@@ -155,6 +156,7 @@ func scanRecord(row pgx.Row) (Record, error) {
 		&rec.AllowedModels,
 		&rec.RPMLimit,
 		&rec.TPMLimit,
+		&rec.MonthlyBudgetMicroUSD,
 		&rec.Status,
 		&rec.CreatedAt,
 		&rec.RevokedAt,

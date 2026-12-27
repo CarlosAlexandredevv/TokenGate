@@ -428,3 +428,92 @@ func TestRL03AndRL04AdminRateLimitFields(t *testing.T) {
 		}
 	})
 }
+
+func TestBUD03BUD04AdminKeyBudget(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+
+	t.Run("BUD-03 persists and returns monthly_budget_micro_usd on create, list, and revoke", func(t *testing.T) {
+		store := newMemoryKeyStore()
+		mux := NewMux(newTestExecutor(t, provider.NewMock(provider.MockConfig{})), store, testAdminKey, WithClock(func() time.Time { return now }))
+
+		rrCreate := httptest.NewRecorder()
+		mux.ServeHTTP(rrCreate, newAdminReq(http.MethodPost, "/admin/keys", `{"tenant_id":"t1","name":"capped","monthly_budget_micro_usd":5000000}`, "Bearer "+testAdminKey))
+		if rrCreate.Code != http.StatusCreated {
+			t.Fatalf("create status = %d, want 201; body=%s", rrCreate.Code, rrCreate.Body.String())
+		}
+		var created apikey.CreateResponse
+		if err := json.Unmarshal(rrCreate.Body.Bytes(), &created); err != nil {
+			t.Fatalf("decode create: %v", err)
+		}
+		if created.MonthlyBudgetMicroUSD == nil || *created.MonthlyBudgetMicroUSD != 5_000_000 {
+			t.Fatalf("created budget = %v, want 5000000", created.MonthlyBudgetMicroUSD)
+		}
+
+		rrNull := httptest.NewRecorder()
+		mux.ServeHTTP(rrNull, newAdminReq(http.MethodPost, "/admin/keys", `{"tenant_id":"t1","name":"unlimited","monthly_budget_micro_usd":null}`, "Bearer "+testAdminKey))
+		if rrNull.Code != http.StatusCreated {
+			t.Fatalf("create null status = %d, want 201; body=%s", rrNull.Code, rrNull.Body.String())
+		}
+
+		rrList := httptest.NewRecorder()
+		mux.ServeHTTP(rrList, newAdminReq(http.MethodGet, "/admin/keys", "", "Bearer "+testAdminKey))
+		if rrList.Code != http.StatusOK {
+			t.Fatalf("list status = %d, want 200", rrList.Code)
+		}
+		var listResp apikey.ListResponse
+		if err := json.Unmarshal(rrList.Body.Bytes(), &listResp); err != nil {
+			t.Fatalf("decode list: %v", err)
+		}
+		var foundCapped, foundUnlimited bool
+		for _, rec := range listResp.Data {
+			if rec.ID == created.ID && rec.MonthlyBudgetMicroUSD != nil && *rec.MonthlyBudgetMicroUSD == 5_000_000 {
+				foundCapped = true
+			}
+			if rec.Name == "unlimited" && rec.MonthlyBudgetMicroUSD == nil {
+				foundUnlimited = true
+			}
+		}
+		if !foundCapped || !foundUnlimited {
+			t.Fatalf("list missing expected budget fields: %+v", listResp.Data)
+		}
+
+		rrRev := httptest.NewRecorder()
+		mux.ServeHTTP(rrRev, newAdminReq(http.MethodPost, "/admin/keys/"+created.ID+"/revoke", "", "Bearer "+testAdminKey))
+		if rrRev.Code != http.StatusOK {
+			t.Fatalf("revoke status = %d, want 200; body=%s", rrRev.Code, rrRev.Body.String())
+		}
+		var revoked apikey.Record
+		if err := json.Unmarshal(rrRev.Body.Bytes(), &revoked); err != nil {
+			t.Fatalf("decode revoke: %v", err)
+		}
+		if revoked.MonthlyBudgetMicroUSD == nil || *revoked.MonthlyBudgetMicroUSD != 5_000_000 {
+			t.Errorf("revoke budget = %v, want 5000000", revoked.MonthlyBudgetMicroUSD)
+		}
+	})
+
+	t.Run("BUD-04 rejects non-null monthly_budget_micro_usd <= 0 or > 9000000000000 with 400", func(t *testing.T) {
+		store := newMemoryKeyStore()
+		mux := NewMux(newTestExecutor(t, provider.NewMock(provider.MockConfig{})), store, testAdminKey, WithClock(func() time.Time { return now }))
+
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{name: "zero", body: `{"tenant_id":"t1","name":"k","monthly_budget_micro_usd":0}`},
+			{name: "negative", body: `{"tenant_id":"t1","name":"k","monthly_budget_micro_usd":-1}`},
+			{name: "over max", body: `{"tenant_id":"t1","name":"k","monthly_budget_micro_usd":9000000000001}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rr := httptest.NewRecorder()
+				mux.ServeHTTP(rr, newAdminReq(http.MethodPost, "/admin/keys", tc.body, "Bearer "+testAdminKey))
+				if rr.Code != http.StatusBadRequest {
+					t.Fatalf("status = %d, want 400; body=%s", rr.Code, rr.Body.String())
+				}
+				assertErrorEnvelope(t, rr, "invalid_request_error", "invalid_request")
+			})
+		}
+		if len(store.records) != 0 {
+			t.Errorf("expected 0 stored keys after invalid budgets, got %d", len(store.records))
+		}
+	})
+}

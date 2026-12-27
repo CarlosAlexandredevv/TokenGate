@@ -103,3 +103,17 @@ func TestRL03RecordRateLimitJSON(t *testing.T) {
 		t.Errorf("expected explicit tpm_limit:null, got ok=%v v=%v", ok, v)
 	}
 }
+
+func TestBUD03RecordBudgetJSON(t *testing.T) {
+	raw, err := json.Marshal(Record{ID: "k1", Status: StatusActive})
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if v, ok := m["monthly_budget_micro_usd"]; !ok || v != nil {
+		t.Errorf("expected explicit monthly_budget_micro_usd:null, got ok=%v v=%v", ok, v)
+	}
+}

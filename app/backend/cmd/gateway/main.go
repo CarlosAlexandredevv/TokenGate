@@ -13,6 +13,7 @@ import (
 
 	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/breaker"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/budget"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/config"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/handler"
@@ -93,6 +94,18 @@ func run() error {
 		return err
 	}
 
+	budgetStore := budget.NewPostgresStore(pool)
+	pricingCache := budget.NewPricingCache(budgetStore, budget.PricingConfig{
+		Fallback: budget.Price{
+			InputMicroUSDPer1M:  cfg.DefaultInputPriceMicroUSDPer1M,
+			OutputMicroUSDPer1M: cfg.DefaultOutputPriceMicroUSDPer1M,
+		},
+	})
+	budgetEnforcer, err := budget.NewRedisEnforcer(rdb, budgetStore, pricingCache, budget.Config{})
+	if err != nil {
+		return err
+	}
+
 	writeTimeout := max(15*time.Second, cfg.AttemptTimeout*time.Duration(len(cfg.FallbackChain))+5*time.Second)
 
 	srv := &http.Server{
@@ -104,6 +117,9 @@ func run() error {
 			handler.WithRateLimiter(rl, ratelimit.Limits{
 				RPM: cfg.DefaultRPMLimit,
 				TPM: cfg.DefaultTPMLimit,
+			}),
+			handler.WithBudgetEnforcer(budgetEnforcer, budget.Defaults{
+				MonthlyBudgetMicroUSD: cfg.DefaultMonthlyBudgetMicroUSD,
 			}),
 		),
 		ReadHeaderTimeout: 5 * time.Second,
