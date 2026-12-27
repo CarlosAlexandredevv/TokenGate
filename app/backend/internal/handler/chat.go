@@ -16,6 +16,7 @@ import (
 	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/budget"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/pii"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/ratelimit"
 )
@@ -36,14 +37,18 @@ type errorBody struct {
 }
 
 func handleChatCompletions(exec *fallback.Executor) http.HandlerFunc {
-	return handleChatCompletionsWithGovernance(exec, nil, ratelimit.Limits{}, nil, budget.Defaults{})
+	return handleChatCompletionsWithAllGovernance(exec, nil, ratelimit.Limits{}, nil, budget.Defaults{}, pii.PolicyOff)
 }
 
 func handleChatCompletionsWithRateLimiter(exec *fallback.Executor, limiter ratelimit.Limiter, defaults ratelimit.Limits) http.HandlerFunc {
-	return handleChatCompletionsWithGovernance(exec, limiter, defaults, nil, budget.Defaults{})
+	return handleChatCompletionsWithAllGovernance(exec, limiter, defaults, nil, budget.Defaults{}, pii.PolicyOff)
 }
 
 func handleChatCompletionsWithGovernance(exec *fallback.Executor, limiter ratelimit.Limiter, defaults ratelimit.Limits, enforcer budget.Enforcer, budgetDefaults budget.Defaults) http.HandlerFunc {
+	return handleChatCompletionsWithAllGovernance(exec, limiter, defaults, enforcer, budgetDefaults, pii.PolicyOff)
+}
+
+func handleChatCompletionsWithAllGovernance(exec *fallback.Executor, limiter ratelimit.Limiter, defaults ratelimit.Limits, enforcer budget.Enforcer, budgetDefaults budget.Defaults, defaultPIIPolicy string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		reqID := w.Header().Get("X-Request-Id")
@@ -84,6 +89,17 @@ func handleChatCompletionsWithGovernance(exec *fallback.Executor, limiter rateli
 			return
 		}
 
+		piiRes := pii.Evaluate(req.Messages, pii.EffectivePolicy(keyRec.PIIPolicy, defaultPIIPolicy))
+		setPIIHeaders(w.Header(), piiRes)
+		if piiRes.Action == pii.ActionBlocked {
+			writeError(w, http.StatusUnprocessableEntity, "invalid_request_error", "pii_detected", "request blocked by pii guardrail: detected "+strings.Join(piiRes.Types, ", "))
+			logPIIRejection(reqID, keyRec, req.Model, piiRes)
+			return
+		}
+		if piiRes.Action == pii.ActionRedacted {
+			req.Messages = piiRes.Messages
+		}
+
 		var (
 			rlDec     ratelimit.Decision
 			estTokens int
@@ -102,7 +118,7 @@ func handleChatCompletionsWithGovernance(exec *fallback.Executor, limiter rateli
 				setRateLimitHeaders(w.Header(), rlDec, rlDec.RemainingTPM)
 				w.Header().Set("Retry-After", strconv.Itoa(max(1, rlDec.ResetSeconds)))
 				writeError(w, http.StatusTooManyRequests, "rate_limit_error", "rate_limit_exceeded", "rate limit exceeded for "+rlDec.LimitedBy+" quota")
-				logRateLimitRejection(reqID, keyRec, req.Model, rlDec)
+				logRateLimitRejection(reqID, keyRec, req.Model, rlDec, piiRes)
 				return
 			} else if !rlDec.FailOpen {
 				setRateLimitHeaders(w.Header(), rlDec, rlDec.RemainingTPM)
@@ -124,7 +140,7 @@ func handleChatCompletionsWithGovernance(exec *fallback.Executor, limiter rateli
 					if limiter != nil && !rlDec.FailOpen && rlDec.ReservedTokens > 0 {
 						reconcileTPM(r.Context(), w.Header(), limiter, reqID, keyRec, rlDec, -rlDec.ReservedTokens)
 					}
-					logBudgetError(reqID, keyRec, "reserve", bErr)
+					logBudgetError(reqID, keyRec, "reserve", bErr, piiRes)
 					writeError(w, http.StatusServiceUnavailable, "server_error", "budget_unavailable", "budget service is unavailable")
 					return
 				}
@@ -134,7 +150,7 @@ func handleChatCompletionsWithGovernance(exec *fallback.Executor, limiter rateli
 						reconcileTPM(r.Context(), w.Header(), limiter, reqID, keyRec, rlDec, -rlDec.ReservedTokens)
 					}
 					writeError(w, http.StatusPaymentRequired, "insufficient_quota", "budget_exceeded", "monthly budget exceeded")
-					logBudgetRejection(reqID, keyRec, req.Model, budgetDec)
+					logBudgetRejection(reqID, keyRec, req.Model, budgetDec, piiRes)
 					return
 				}
 				budgetEnforced = true
@@ -164,26 +180,26 @@ func handleChatCompletionsWithGovernance(exec *fallback.Executor, limiter rateli
 
 			if errors.Is(err, fallback.ErrAllProvidersUnavailable) {
 				writeError(w, http.StatusServiceUnavailable, "server_error", "all_providers_unavailable", "all upstream providers are unavailable")
-				logChatRequest(reqID, keyRec, providerName, req.Model, http.StatusServiceUnavailable, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "server_error", "all_providers_unavailable")
+				logChatRequest(reqID, keyRec, providerName, req.Model, http.StatusServiceUnavailable, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "server_error", "all_providers_unavailable", piiRes)
 				return
 			}
 			if errors.Is(err, context.Canceled) && errors.Is(r.Context().Err(), context.Canceled) {
-				logChatRequest(reqID, keyRec, providerName, req.Model, 0, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "client_closed", "request_canceled")
+				logChatRequest(reqID, keyRec, providerName, req.Model, 0, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "client_closed", "request_canceled", piiRes)
 				return
 			}
 			if errors.Is(err, context.DeadlineExceeded) {
 				writeError(w, http.StatusGatewayTimeout, "timeout_error", "upstream_timeout", "upstream provider timed out")
-				logChatRequest(reqID, keyRec, providerName, req.Model, http.StatusGatewayTimeout, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "timeout_error", "upstream_timeout")
+				logChatRequest(reqID, keyRec, providerName, req.Model, http.StatusGatewayTimeout, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "timeout_error", "upstream_timeout", piiRes)
 				return
 			}
 			var provErr *provider.Error
 			if errors.As(err, &provErr) {
 				writeError(w, provErr.StatusCode, provErr.Type, provErr.Code, provErr.Message)
-				logChatRequest(reqID, keyRec, providerName, req.Model, provErr.StatusCode, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, provErr.Type, provErr.Code)
+				logChatRequest(reqID, keyRec, providerName, req.Model, provErr.StatusCode, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, provErr.Type, provErr.Code, piiRes)
 				return
 			}
 			writeError(w, http.StatusBadGateway, "server_error", "upstream_error", "upstream provider error")
-			logChatRequest(reqID, keyRec, providerName, req.Model, http.StatusBadGateway, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "server_error", "upstream_error")
+			logChatRequest(reqID, keyRec, providerName, req.Model, http.StatusBadGateway, time.Since(start), provider.Usage{}, fallbackCount, skippedOpen, "server_error", "upstream_error", piiRes)
 			return
 		}
 
@@ -214,7 +230,7 @@ func handleChatCompletionsWithGovernance(exec *fallback.Executor, limiter rateli
 		w.Header().Set("X-Gateway-Model", req.Model)
 		w.Header().Set("X-Gateway-Fallback-Count", strconv.Itoa(res.FallbackCount))
 		writeJSON(w, http.StatusOK, res.Response)
-		logChatRequest(reqID, keyRec, res.Provider, req.Model, http.StatusOK, time.Since(start), res.Response.Usage, res.FallbackCount, res.SkippedOpenCount, "", "")
+		logChatRequest(reqID, keyRec, res.Provider, req.Model, http.StatusOK, time.Since(start), res.Response.Usage, res.FallbackCount, res.SkippedOpenCount, "", "", piiRes)
 	}
 }
 
@@ -326,8 +342,39 @@ func setBudgetHeaders(h http.Header, dec budget.Decision, spentMicroUSD int64) {
 	h.Set("X-Budget-Billing-Month", dec.BillingMonth)
 }
 
-func logBudgetRejection(reqID string, keyRec apikey.Record, model string, dec budget.Decision) {
-	slog.Default().Warn("chat request budget exceeded",
+func setPIIHeaders(h http.Header, res pii.Result) {
+	h.Set("X-Gateway-PII-Action", res.Action)
+	h.Set("X-Gateway-PII-Count", strconv.Itoa(res.Count))
+}
+
+func appendPIIAttrs(attrs []any, res pii.Result) []any {
+	if !res.Evaluated {
+		return attrs
+	}
+	attrs = append(attrs, "pii_action", res.Action, "pii_count", res.Count)
+	if res.Count > 0 && len(res.Types) > 0 {
+		attrs = append(attrs, "pii_types", res.Types)
+	}
+	return attrs
+}
+
+func logPIIRejection(reqID string, keyRec apikey.Record, model string, res pii.Result) {
+	attrs := []any{
+		"request_id", reqID,
+		"tenant_id", keyRec.TenantID,
+		"key_id", keyRec.ID,
+		"key_prefix", keyRec.KeyPrefix,
+		"model", model,
+		"status", http.StatusUnprocessableEntity,
+		"error_type", "invalid_request_error",
+		"error_code", "pii_detected",
+	}
+	attrs = appendPIIAttrs(attrs, res)
+	slog.Default().Warn("chat request pii blocked", attrs...)
+}
+
+func logBudgetRejection(reqID string, keyRec apikey.Record, model string, dec budget.Decision, piiRes ...pii.Result) {
+	attrs := []any{
 		"request_id", reqID,
 		"tenant_id", keyRec.TenantID,
 		"key_id", keyRec.ID,
@@ -336,18 +383,26 @@ func logBudgetRejection(reqID string, keyRec apikey.Record, model string, dec bu
 		"billing_month", dec.BillingMonth,
 		"spent_micro_usd", dec.SpentMicroUSD,
 		"budget_micro_usd", dec.LimitMicroUSD,
-	)
+	}
+	if len(piiRes) > 0 {
+		attrs = appendPIIAttrs(attrs, piiRes[0])
+	}
+	slog.Default().Warn("chat request budget exceeded", attrs...)
 }
 
-func logBudgetError(reqID string, keyRec apikey.Record, op string, err error) {
-	slog.Default().Error("budget enforcer error",
+func logBudgetError(reqID string, keyRec apikey.Record, op string, err error, piiRes ...pii.Result) {
+	attrs := []any{
 		"request_id", reqID,
 		"tenant_id", keyRec.TenantID,
 		"key_id", keyRec.ID,
 		"key_prefix", keyRec.KeyPrefix,
 		"op", op,
 		"error", err,
-	)
+	}
+	if len(piiRes) > 0 {
+		attrs = appendPIIAttrs(attrs, piiRes[0])
+	}
+	slog.Default().Error("budget enforcer error", attrs...)
 }
 
 func refundBudget(reqCtx context.Context, enforcer budget.Enforcer, reqID string, keyRec apikey.Record, dec budget.Decision) {
@@ -389,8 +444,8 @@ func reconcileBudget(reqCtx context.Context, h http.Header, enforcer budget.Enfo
 	}
 }
 
-func logRateLimitRejection(reqID string, keyRec apikey.Record, model string, dec ratelimit.Decision) {
-	slog.Default().Warn("chat request rate limited",
+func logRateLimitRejection(reqID string, keyRec apikey.Record, model string, dec ratelimit.Decision, piiRes ...pii.Result) {
+	attrs := []any{
 		"request_id", reqID,
 		"tenant_id", keyRec.TenantID,
 		"key_id", keyRec.ID,
@@ -398,7 +453,11 @@ func logRateLimitRejection(reqID string, keyRec apikey.Record, model string, dec
 		"model", model,
 		"limit_dimension", dec.LimitedBy,
 		"retry_after_sec", max(1, dec.ResetSeconds),
-	)
+	}
+	if len(piiRes) > 0 {
+		attrs = appendPIIAttrs(attrs, piiRes[0])
+	}
+	slog.Default().Warn("chat request rate limited", attrs...)
 }
 
 func logRateLimitError(reqID string, keyRec apikey.Record, op string, err error) {
@@ -436,7 +495,7 @@ func reconcileTPM(reqCtx context.Context, h http.Header, limiter ratelimit.Limit
 	}
 }
 
-func logChatRequest(reqID string, keyRec apikey.Record, providerName, model string, status int, latency time.Duration, usage provider.Usage, fallbackCount, skippedOpenCount int, errType, errCode string) {
+func logChatRequest(reqID string, keyRec apikey.Record, providerName, model string, status int, latency time.Duration, usage provider.Usage, fallbackCount, skippedOpenCount int, errType, errCode string, piiRes ...pii.Result) {
 	attrs := []any{
 		"request_id", reqID,
 		"provider", providerName,
@@ -450,6 +509,9 @@ func logChatRequest(reqID string, keyRec apikey.Record, providerName, model stri
 	}
 	if keyRec.ID != "" {
 		attrs = append(attrs, "tenant_id", keyRec.TenantID, "key_id", keyRec.ID, "key_prefix", keyRec.KeyPrefix)
+	}
+	if len(piiRes) > 0 {
+		attrs = appendPIIAttrs(attrs, piiRes[0])
 	}
 	if errType != "" {
 		attrs = append(attrs, "error_type", errType, "error_code", errCode)

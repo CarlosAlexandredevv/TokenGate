@@ -3,20 +3,23 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/budget"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/pii"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/ratelimit"
 )
 
 type muxConfig struct {
-	clock          func() time.Time
-	rateLimiter    ratelimit.Limiter
-	defaultLimits  ratelimit.Limits
-	budgetEnforcer budget.Enforcer
-	budgetDefaults budget.Defaults
+	clock            func() time.Time
+	rateLimiter      ratelimit.Limiter
+	defaultLimits    ratelimit.Limits
+	budgetEnforcer   budget.Enforcer
+	budgetDefaults   budget.Defaults
+	defaultPIIPolicy string
 }
 
 // Option customizes NewMux behavior (used for deterministic clocks and rate limiting).
@@ -47,9 +50,20 @@ func WithBudgetEnforcer(enforcer budget.Enforcer, defaults budget.Defaults) Opti
 	}
 }
 
+// WithDefaultPIIPolicy sets the fallback PII policy when a key has no pii_policy override.
+func WithDefaultPIIPolicy(policy string) Option {
+	return func(cfg *muxConfig) {
+		normalized := strings.ToLower(strings.TrimSpace(policy))
+		if normalized == "" {
+			normalized = pii.PolicyOff
+		}
+		cfg.defaultPIIPolicy = normalized
+	}
+}
+
 // NewMux wires all gateway HTTP routes with fail-closed virtual API key auth.
 func NewMux(exec *fallback.Executor, keys apikey.Store, adminAPIKey string, opts ...Option) *http.ServeMux {
-	cfg := muxConfig{clock: time.Now}
+	cfg := muxConfig{clock: time.Now, defaultPIIPolicy: pii.PolicyOff}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
@@ -57,7 +71,7 @@ func NewMux(exec *fallback.Executor, keys apikey.Store, adminAPIKey string, opts
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealth)
-	mux.HandleFunc("POST /v1/chat/completions", requireAPIKey(keys, cfg.clock, handleChatCompletionsWithGovernance(exec, cfg.rateLimiter, cfg.defaultLimits, cfg.budgetEnforcer, cfg.budgetDefaults)))
+	mux.HandleFunc("POST /v1/chat/completions", requireAPIKey(keys, cfg.clock, handleChatCompletionsWithAllGovernance(exec, cfg.rateLimiter, cfg.defaultLimits, cfg.budgetEnforcer, cfg.budgetDefaults, cfg.defaultPIIPolicy)))
 	mux.HandleFunc("POST /admin/keys", requireAdminKey(adminAPIKey, "/admin/keys", handleCreateAPIKey(keys, cfg.clock)))
 	mux.HandleFunc("GET /admin/keys", requireAdminKey(adminAPIKey, "/admin/keys", handleListAPIKeys(keys)))
 	mux.HandleFunc("POST /admin/keys/{id}/revoke", requireAdminKey(adminAPIKey, "/admin/keys/{id}/revoke", handleRevokeAPIKey(keys, cfg.clock)))
