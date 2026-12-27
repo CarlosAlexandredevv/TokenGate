@@ -13,23 +13,23 @@ import (
 )
 
 const (
-	defaultPort                = 8080
-	defaultLogLevel            = "info"
-	defaultShutdownTimeout     = 10 * time.Second
-	defaultMockLatency         = 0
-	defaultMockErrorStatus     = 0
-	defaultAttemptTimeout      = 10 * time.Second
-	defaultCBFailureThreshold  = 5
-	defaultCBCooldown          = 30 * time.Second
-	defaultCBHalfOpenMaxProbes = 1
-	minDefaultCBProbeLease     = 10 * time.Second
-	defaultRPMLimit                  = 60
-	defaultTPMLimit                  = 100000
-	defaultMonthlyBudgetMicroUSD     = int64(0)
-	maxMonthlyBudgetMicroUSD         = int64(9_000_000_000_000)
-	defaultInputPriceMicroUSDPer1M   = int64(1_000_000)
-	defaultOutputPriceMicroUSDPer1M  = int64(3_000_000)
-	maxPriceMicroUSDPer1M            = int64(1_000_000_000)
+	defaultPort                     = 8080
+	defaultLogLevel                 = "info"
+	defaultShutdownTimeout          = 10 * time.Second
+	defaultMockLatency              = 0
+	defaultMockErrorStatus          = 0
+	defaultAttemptTimeout           = 10 * time.Second
+	defaultCBFailureThreshold       = 5
+	defaultCBCooldown               = 30 * time.Second
+	defaultCBHalfOpenMaxProbes      = 1
+	minDefaultCBProbeLease          = 10 * time.Second
+	defaultRPMLimit                 = 60
+	defaultTPMLimit                 = 100000
+	defaultMonthlyBudgetMicroUSD    = int64(0)
+	maxMonthlyBudgetMicroUSD        = int64(9_000_000_000_000)
+	defaultInputPriceMicroUSDPer1M  = int64(1_000_000)
+	defaultOutputPriceMicroUSDPer1M = int64(3_000_000)
+	maxPriceMicroUSDPer1M           = int64(1_000_000_000)
 )
 
 // MockTargetConfig holds per-target overrides for a named mock provider in FallbackChain.
@@ -52,21 +52,21 @@ type TargetConfig struct {
 
 // Config holds validated runtime configuration for the gateway.
 type Config struct {
-	Port                int
-	LogLevel            slog.Level
-	ShutdownTimeout     time.Duration
-	DatabaseURL         string
-	RedisURL            string
-	AdminAPIKey         string
-	MockLatency         time.Duration
-	MockErrorStatus     int
-	MockResponseText    string
-	FallbackChain       []string
-	AttemptTimeout      time.Duration
-	CBFailureThreshold  int
-	CBCooldown          time.Duration
-	CBHalfOpenMaxProbes int
-	CBProbeLease        time.Duration
+	Port                            int
+	LogLevel                        slog.Level
+	ShutdownTimeout                 time.Duration
+	DatabaseURL                     string
+	RedisURL                        string
+	AdminAPIKey                     string
+	MockLatency                     time.Duration
+	MockErrorStatus                 int
+	MockResponseText                string
+	FallbackChain                   []string
+	AttemptTimeout                  time.Duration
+	CBFailureThreshold              int
+	CBCooldown                      time.Duration
+	CBHalfOpenMaxProbes             int
+	CBProbeLease                    time.Duration
 	DefaultRPMLimit                 int
 	DefaultTPMLimit                 int
 	DefaultMonthlyBudgetMicroUSD    int64
@@ -195,21 +195,21 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 	}
 
 	return Config{
-		Port:                port,
-		LogLevel:            logLevel,
-		ShutdownTimeout:     shutdownTimeout,
-		DatabaseURL:         dbURL,
-		RedisURL:            redisURL,
-		AdminAPIKey:         adminAPIKey,
-		MockLatency:         mockLatency,
-		MockErrorStatus:     mockErrorStatus,
-		MockResponseText:    trimmedMockResponseText,
-		FallbackChain:       fallbackChain,
-		AttemptTimeout:      attemptTimeout,
-		CBFailureThreshold:  cbFailureThreshold,
-		CBCooldown:          cbCooldown,
-		CBHalfOpenMaxProbes: cbHalfOpenMaxProbes,
-		CBProbeLease:        cbProbeLease,
+		Port:                            port,
+		LogLevel:                        logLevel,
+		ShutdownTimeout:                 shutdownTimeout,
+		DatabaseURL:                     dbURL,
+		RedisURL:                        redisURL,
+		AdminAPIKey:                     adminAPIKey,
+		MockLatency:                     mockLatency,
+		MockErrorStatus:                 mockErrorStatus,
+		MockResponseText:                trimmedMockResponseText,
+		FallbackChain:                   fallbackChain,
+		AttemptTimeout:                  attemptTimeout,
+		CBFailureThreshold:              cbFailureThreshold,
+		CBCooldown:                      cbCooldown,
+		CBHalfOpenMaxProbes:             cbHalfOpenMaxProbes,
+		CBProbeLease:                    cbProbeLease,
 		DefaultRPMLimit:                 defaultRPMLimitVal,
 		DefaultTPMLimit:                 defaultTPMLimitVal,
 		DefaultMonthlyBudgetMicroUSD:    defaultBudgetVal,

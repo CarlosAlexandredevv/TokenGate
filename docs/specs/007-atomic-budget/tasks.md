@@ -18,7 +18,7 @@
   Where: `app/backend/internal/budget/enforcer.go`, `app/backend/internal/budget/enforcer_test.go`
 - [x] **S3** Chat completion budget enforcement (`402`, `503` fail-closed, headers, pre-flight ordering, TPM refund on reject) and gateway wiring - BUD-09, BUD-10, BUD-15
   Where: `app/backend/internal/handler/health.go`, `app/backend/internal/handler/chat.go`, `app/backend/cmd/gateway/main.go` (and `handler`/`gateway` tests)
-- [ ] **S4** Post-response reconciliation, refund on upstream failure, single-shot 80% soft-limit alert, and non-fatal reconcile errors - BUD-11, BUD-12, BUD-13, BUD-16
+- [x] **S4** Post-response reconciliation, refund on upstream failure, single-shot 80% soft-limit alert, and non-fatal reconcile errors - BUD-11, BUD-12, BUD-13, BUD-16
   Where: `app/backend/internal/budget/enforcer.go`, `app/backend/internal/handler/chat.go` (and `budget`/`handler` tests)
 
 ## Handoff

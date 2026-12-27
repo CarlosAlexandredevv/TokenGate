@@ -249,3 +249,151 @@ func TestBUD09BUD10BUD15BudgetPreFlight(t *testing.T) {
 		}
 	})
 }
+
+func TestBUD11BUD12BUD13BUD16PostResponseLifecycle(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+
+	t.Run("BUD-11 reconciles actual usage, retains estimate on missing or negative usage, and updates header", func(t *testing.T) {
+		price := budget.Price{InputMicroUSDPer1M: 1_000_000, OutputMicroUSDPer1M: 2_000_000}
+		prov := &budgetCountingProvider{
+			name: "primary",
+			resp: provider.ChatResponse{
+				Model: "gpt-4o-mini",
+				Usage: provider.Usage{PromptTokens: 20, CompletionTokens: 15, TotalTokens: 35}, // 20 + 30 = 50 micro-USD
+			},
+		}
+		usage := newStubUsageStore()
+		mux, mr, plain := newBudgetTestEnv(t, 1000, price, prov, usage, func() time.Time { return now })
+
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, newBudgetChatReq(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}`, "Bearer "+plain))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rr.Code)
+		}
+		if got := mr.HGet("budget:k-bud:2026-12", "spent_micro_usd"); got != "50" {
+			t.Errorf("redis spent = %q, want 50", got)
+		}
+		if got := rr.Header().Get("X-Budget-Remaining-Micro-USD"); got != "950" {
+			t.Errorf("X-Budget-Remaining-Micro-USD = %q, want 950", got)
+		}
+		if got := usage.rows["k-bud:2026-12"].SpentMicroUSD; got != 50 {
+			t.Errorf("PG spent = %d, want 50", got)
+		}
+
+		// Negative prompt_tokens must be treated as missing usage (retain estimate).
+		now = now.Add(time.Minute)
+		prov.resp.Usage = provider.Usage{PromptTokens: -100, CompletionTokens: 10}
+		est := int64(ratelimit.EstimatePromptTokens([]provider.Message{{Role: "user", Content: "hi"}}))
+		rrNeg := httptest.NewRecorder()
+		mux.ServeHTTP(rrNeg, newBudgetChatReq(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}`, "Bearer "+plain))
+		if rrNeg.Code != http.StatusOK {
+			t.Fatalf("neg usage status = %d, want 200", rrNeg.Code)
+		}
+		if got := usage.rows["k-bud:2026-12"].SpentMicroUSD; got != 50+est {
+			t.Errorf("PG spent after negative usage = %d, want %d (retained estimate)", got, 50+est)
+		}
+	})
+
+	t.Run("BUD-12 refunds budget on upstream failure and never writes PG", func(t *testing.T) {
+		price := budget.Price{InputMicroUSDPer1M: 1_000_000, OutputMicroUSDPer1M: 2_000_000}
+		prov := &budgetCountingProvider{
+			name: "primary",
+			err:  &provider.Error{StatusCode: http.StatusInternalServerError, Type: "server_error", Code: "upstream_500", Message: "boom"},
+		}
+		usage := newStubUsageStore()
+		mux, mr, plain := newBudgetTestEnv(t, 1000, price, prov, usage, func() time.Time { return now })
+
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, newBudgetChatReq(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}`, "Bearer "+plain))
+		if rr.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500", rr.Code)
+		}
+		if got := mr.HGet("budget:k-bud:2026-12", "spent_micro_usd"); got != "0" {
+			t.Errorf("redis spent after upstream failure = %q, want 0", got)
+		}
+		if usage.addCalls.Load() != 0 {
+			t.Errorf("AddUsage calls on upstream failure = %d, want 0", usage.addCalls.Load())
+		}
+		if rr.Header().Get("X-Budget-Warning") != "" {
+			t.Errorf("unexpected warning header on failed upstream: %q", rr.Header().Get("X-Budget-Warning"))
+		}
+	})
+
+	t.Run("BUD-13 emits X-Budget-Warning and WARN log once at 80 percent", func(t *testing.T) {
+		var buf bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+		defer slog.SetDefault(prev)
+
+		price := budget.Price{InputMicroUSDPer1M: 1_000_000, OutputMicroUSDPer1M: 1_000_000}
+		prov := &budgetCountingProvider{
+			name: "primary",
+			resp: provider.ChatResponse{
+				Model: "gpt-4o-mini",
+				Usage: provider.Usage{PromptTokens: 40, CompletionTokens: 40, TotalTokens: 80},
+			},
+		}
+		usage := newStubUsageStore()
+		mux, _, plain := newBudgetTestEnv(t, 100, price, prov, usage, func() time.Time { return now })
+
+		rr1 := httptest.NewRecorder()
+		mux.ServeHTTP(rr1, newBudgetChatReq(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}`, "Bearer "+plain))
+		if rr1.Code != http.StatusOK {
+			t.Fatalf("rr1 status = %d, want 200", rr1.Code)
+		}
+		if got := rr1.Header().Get("X-Budget-Warning"); got != "soft_limit_reached" {
+			t.Errorf("rr1 X-Budget-Warning = %q, want soft_limit_reached", got)
+		}
+		if strings.Count(buf.String(), "budget_soft_limit_reached") != 1 {
+			t.Errorf("expected exactly 1 soft-limit WARN log, got logs: %s", buf.String())
+		}
+
+		// Second request above 80% must not emit duplicate header or WARN log.
+		now = now.Add(time.Minute)
+		prov.resp.Usage = provider.Usage{PromptTokens: 5, CompletionTokens: 5, TotalTokens: 10}
+		rr2 := httptest.NewRecorder()
+		mux.ServeHTTP(rr2, newBudgetChatReq(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}`, "Bearer "+plain))
+		if rr2.Code != http.StatusOK {
+			t.Fatalf("rr2 status = %d, want 200", rr2.Code)
+		}
+		if got := rr2.Header().Get("X-Budget-Warning"); got != "" {
+			t.Errorf("rr2 X-Budget-Warning = %q, want empty", got)
+		}
+		if strings.Count(buf.String(), "budget_soft_limit_reached") != 1 {
+			t.Errorf("expected still 1 soft-limit WARN log, got logs: %s", buf.String())
+		}
+	})
+
+	t.Run("BUD-16 logs reconcile error without altering HTTP 200 response or leaking secrets", func(t *testing.T) {
+		var buf bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+		defer slog.SetDefault(prev)
+
+		price := budget.Price{InputMicroUSDPer1M: 1_000_000, OutputMicroUSDPer1M: 1_000_000}
+		prov := &budgetCountingProvider{
+			name: "primary",
+			resp: provider.ChatResponse{
+				Model: "gpt-4o-mini",
+				Usage: provider.Usage{PromptTokens: 10, CompletionTokens: 10, TotalTokens: 20},
+			},
+		}
+		usage := newStubUsageStore()
+		usage.addErr = context.DeadlineExceeded
+		mux, _, plain := newBudgetTestEnv(t, 1000, price, prov, usage, func() time.Time { return now })
+
+		secretPrompt := "SENSITIVE_CONTENT_123"
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, newBudgetChatReq(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"`+secretPrompt+`"}]}`, "Bearer "+plain))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 despite reconcile DB error", rr.Code)
+		}
+		logs := buf.String()
+		if !strings.Contains(logs, "budget enforcer error") {
+			t.Errorf("expected structured reconcile error log, got: %s", logs)
+		}
+		if strings.Contains(logs, plain) || strings.Contains(logs, secretPrompt) {
+			t.Errorf("logs leaked api key or prompt: %s", logs)
+		}
+	})
+}

@@ -246,3 +246,204 @@ func TestBUD14RehydrationAndFailClosed(t *testing.T) {
 		}
 	})
 }
+
+func TestBUD11ReconcileAndEpochGuard(t *testing.T) {
+	t.Run("BUD-11 applies positive and negative deltas, clamps at 0, and persists actual spend", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		usage := newMemoryUsageStore()
+		enf, _ := newTestEnforcer(t, mr, usage, func() time.Time { return now })
+
+		dec, err := enf.Reserve(context.Background(), "key-rec", 100, 30)
+		if err != nil || !dec.Allowed {
+			t.Fatalf("Reserve: %+v err=%v", dec, err)
+		}
+
+		// Positive delta (actual 50 > reserved 30)
+		res, err := enf.Reconcile(context.Background(), "key-rec", dec, 50)
+		if err != nil || !res.OK || res.SpentMicroUSD != 50 {
+			t.Fatalf("Reconcile positive: %+v err=%v", res, err)
+		}
+		if got := usage.rows["key-rec:2026-12"].SpentMicroUSD; got != 50 {
+			t.Errorf("PG spent = %d, want 50", got)
+		}
+
+		// Negative delta (actual 10 < reserved 40)
+		dec2, err := enf.Reserve(context.Background(), "key-rec", 100, 40)
+		if err != nil || !dec2.Allowed {
+			t.Fatalf("Reserve 2: %+v err=%v", dec2, err)
+		}
+		res2, err := enf.Reconcile(context.Background(), "key-rec", dec2, 10)
+		if err != nil || !res2.OK || res2.SpentMicroUSD != 60 {
+			t.Fatalf("Reconcile negative: %+v err=%v", res2, err)
+		}
+		if got := usage.rows["key-rec:2026-12"].SpentMicroUSD; got != 60 {
+			t.Errorf("PG spent = %d, want 60", got)
+		}
+	})
+
+	t.Run("BUD-11 on epoch mismatch adds actualMicroUSD directly instead of relative delta", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		usage := newMemoryUsageStore()
+		enf, _ := newTestEnforcer(t, mr, usage, func() time.Time { return now })
+
+		decA, err := enf.Reserve(context.Background(), "key-ep", 200, 30)
+		if err != nil || !decA.Allowed {
+			t.Fatalf("Reserve A: %+v err=%v", decA, err)
+		}
+		// Simulate Redis restart/eviction and Request B rehydrating a new epoch.
+		mr.FlushAll()
+		decB, err := enf.Reserve(context.Background(), "key-ep", 200, 20)
+		if err != nil || !decB.Allowed || decB.Epoch == decA.Epoch {
+			t.Fatalf("Reserve B: %+v err=%v", decB, err)
+		}
+
+		// Request A finishes with actual == reserved (30); Redis must become 20 + 30 = 50 (not 20 + 0).
+		resA, err := enf.Reconcile(context.Background(), "key-ep", decA, 30)
+		if err != nil || !resA.OK || resA.SpentMicroUSD != 50 {
+			t.Fatalf("Reconcile A after epoch change: %+v err=%v, want spent=50", resA, err)
+		}
+		if got := usage.rows["key-ep:2026-12"].SpentMicroUSD; got != 30 {
+			t.Errorf("PG spent = %d, want 30", got)
+		}
+	})
+}
+
+func TestBUD12RefundAndEpochGuard(t *testing.T) {
+	t.Run("BUD-12 refunds reservation in Redis without writing PostgreSQL and ignores mismatched epoch", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		usage := newMemoryUsageStore()
+		enf, _ := newTestEnforcer(t, mr, usage, func() time.Time { return now })
+
+		dec, err := enf.Reserve(context.Background(), "key-ref", 100, 40)
+		if err != nil || !dec.Allowed {
+			t.Fatalf("Reserve: %+v err=%v", dec, err)
+		}
+		ok, err := enf.Refund(context.Background(), "key-ref", dec)
+		if err != nil || !ok {
+			t.Fatalf("Refund: ok=%v err=%v", ok, err)
+		}
+		if got := mr.HGet("budget:key-ref:2026-12", "spent_micro_usd"); got != "0" {
+			t.Errorf("redis spent after refund = %q, want 0", got)
+		}
+		if calls := usage.addCalls.Load(); calls != 0 {
+			t.Errorf("AddUsage calls on refund = %d, want 0", calls)
+		}
+
+		// Orphaned refund across epoch boundary must be a no-op and never wipe Request B.
+		decA, err := enf.Reserve(context.Background(), "key-ref", 100, 40)
+		if err != nil || !decA.Allowed {
+			t.Fatalf("Reserve A: %+v err=%v", decA, err)
+		}
+		mr.FlushAll()
+		decB, err := enf.Reserve(context.Background(), "key-ref", 100, 25)
+		if err != nil || !decB.Allowed {
+			t.Fatalf("Reserve B: %+v err=%v", decB, err)
+		}
+		okA, err := enf.Refund(context.Background(), "key-ref", decA)
+		if err != nil || okA {
+			t.Fatalf("orphaned Refund A = ok:%v err:%v, want ok:false err:nil", okA, err)
+		}
+		if got := mr.HGet("budget:key-ref:2026-12", "spent_micro_usd"); got != "25" {
+			t.Errorf("redis spent after orphaned refund = %q, want 25 (B preserved)", got)
+		}
+	})
+}
+
+func TestBUD13SoftLimitSingleShot(t *testing.T) {
+	t.Run("BUD-13 fires once at exact 80 percent under concurrency, persists alerted_at, and resets on refunded reserve", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		usage := newMemoryUsageStore()
+		enf, _ := newTestEnforcer(t, mr, usage, func() time.Time { return now })
+
+		// 79 / 100 must not trigger.
+		d79, err := enf.Reserve(context.Background(), "key-soft", 100, 79)
+		if err != nil || d79.SoftLimitTriggered {
+			t.Fatalf("79/100 unexpected soft trigger: %+v err=%v", d79, err)
+		}
+
+		// 20 concurrent requests of 1 micro-USD each crossing 80/100: exactly 1 triggers.
+		var (
+			wg        sync.WaitGroup
+			triggered atomic.Int32
+		)
+		start := make(chan struct{})
+		for i := 0; i < 20; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				d, err := enf.Reserve(context.Background(), "key-soft", 100, 1)
+				if err != nil {
+					t.Errorf("Reserve error: %v", err)
+					return
+				}
+				if d.SoftLimitTriggered {
+					triggered.Add(1)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		if got := triggered.Load(); got != 1 {
+			t.Fatalf("SoftLimitTriggered count = %d, want 1", got)
+		}
+
+		// Zero-cost reconcile on a reservation that crossed 80% must still persist soft_limit_alerted_at.
+		mr.FlushAll()
+		dZero, err := enf.Reserve(context.Background(), "key-zero", 100, 80)
+		if err != nil || !dZero.SoftLimitTriggered {
+			t.Fatalf("Reserve 80/100: %+v err=%v", dZero, err)
+		}
+		if _, err := enf.Reconcile(context.Background(), "key-zero", dZero, 0); err != nil {
+			t.Fatalf("Reconcile zero: %v", err)
+		}
+		if usage.rows["key-zero:2026-12"].SoftLimitAlertedAt == nil {
+			t.Fatal("expected soft_limit_alerted_at persisted even when actualMicroUSD == 0")
+		}
+
+		// Refunding the request that triggered soft-limit on Reserve resets soft_limit_alerted so next real crossing alerts.
+		dFail, err := enf.Reserve(context.Background(), "key-reset", 100, 85)
+		if err != nil || !dFail.SoftLimitTriggered {
+			t.Fatalf("Reserve fail-soft: %+v err=%v", dFail, err)
+		}
+		if _, err := enf.Refund(context.Background(), "key-reset", dFail); err != nil {
+			t.Fatalf("Refund fail-soft: %v", err)
+		}
+		if got := mr.HGet("budget:key-reset:2026-12", "soft_limit_alerted"); got != "0" {
+			t.Errorf("soft_limit_alerted after refund = %q, want 0", got)
+		}
+	})
+}
+
+func TestBUD16ReconcileErrorsJoined(t *testing.T) {
+	t.Run("BUD-16 joins Redis and PostgreSQL errors and still preserves SoftLimitTriggered", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		usage := newMemoryUsageStore()
+		enf, _ := newTestEnforcer(t, mr, usage, func() time.Time { return now })
+
+		dec, err := enf.Reserve(context.Background(), "key-dual", 100, 80)
+		if err != nil || !dec.SoftLimitTriggered {
+			t.Fatalf("Reserve: %+v err=%v", dec, err)
+		}
+		mr.Close()
+		pgErr := errors.New("postgres write failed")
+		usage.addErr = pgErr
+
+		res, recErr := enf.Reconcile(context.Background(), "key-dual", dec, 85)
+		if recErr == nil || !errors.Is(recErr, pgErr) {
+			t.Fatalf("expected joined error containing pgErr, got %v", recErr)
+		}
+		if !res.SoftLimitTriggered {
+			t.Errorf("expected SoftLimitTriggered preserved even on Redis+PG error")
+		}
+		if usage.addCalls.Load() != 1 {
+			t.Errorf("AddUsage calls = %d, want 1 (attempted even when Redis failed)", usage.addCalls.Load())
+		}
+	})
+}

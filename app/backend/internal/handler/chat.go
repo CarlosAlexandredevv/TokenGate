@@ -140,12 +140,14 @@ func handleChatCompletionsWithGovernance(exec *fallback.Executor, limiter rateli
 				budgetEnforced = true
 			}
 		}
-		_ = budgetEnforced
 
 		res, err := exec.Execute(r.Context(), req)
 		if err != nil {
 			if limiter != nil && !rlDec.FailOpen && rlDec.ReservedTokens > 0 {
 				reconcileTPM(r.Context(), w.Header(), limiter, reqID, keyRec, rlDec, -rlDec.ReservedTokens)
+			}
+			if budgetEnforced {
+				refundBudget(r.Context(), enforcer, reqID, keyRec, budgetDec)
 			}
 			providerName := ""
 			fallbackCount := 0
@@ -192,6 +194,20 @@ func handleChatCompletionsWithGovernance(exec *fallback.Executor, limiter rateli
 					reconcileTPM(r.Context(), w.Header(), limiter, reqID, keyRec, rlDec, delta)
 				}
 			}
+		}
+
+		if budgetEnforced {
+			actualCost := budgetDec.ReservedMicroUSD
+			u := res.Response.Usage
+			if u.PromptTokens >= 0 && u.CompletionTokens >= 0 && (u.PromptTokens > 0 || u.CompletionTokens > 0) {
+				model := strings.TrimSpace(res.Response.Model)
+				if model == "" {
+					model = req.Model
+				}
+				price := enforcer.PriceFor(r.Context(), model)
+				actualCost = budget.CalculateCostMicroUSD(u.PromptTokens, u.CompletionTokens, price)
+			}
+			reconcileBudget(r.Context(), w.Header(), enforcer, reqID, keyRec, budgetDec, actualCost)
 		}
 
 		w.Header().Set("X-Gateway-Provider", res.Provider)
@@ -332,6 +348,45 @@ func logBudgetError(reqID string, keyRec apikey.Record, op string, err error) {
 		"op", op,
 		"error", err,
 	)
+}
+
+func refundBudget(reqCtx context.Context, enforcer budget.Enforcer, reqID string, keyRec apikey.Record, dec budget.Decision) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(reqCtx), 500*time.Millisecond)
+	defer cancel()
+
+	if _, err := enforcer.Refund(rctx, keyRec.ID, dec); err != nil {
+		logBudgetError(reqID, keyRec, "refund", err)
+	}
+}
+
+func reconcileBudget(reqCtx context.Context, h http.Header, enforcer budget.Enforcer, reqID string, keyRec apikey.Record, dec budget.Decision, actualCost int64) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(reqCtx), 2*time.Second)
+	defer cancel()
+
+	rec, err := enforcer.Reconcile(rctx, keyRec.ID, dec, actualCost)
+	if rec.OK {
+		rem := max(int64(0), dec.LimitMicroUSD-rec.SpentMicroUSD)
+		h.Set("X-Budget-Remaining-Micro-USD", strconv.FormatInt(rem, 10))
+	}
+	if rec.SoftLimitTriggered {
+		spent := rec.SpentMicroUSD
+		if !rec.OK {
+			spent = dec.SpentMicroUSD
+		}
+		h.Set("X-Budget-Warning", "soft_limit_reached")
+		slog.Default().Warn("budget_soft_limit_reached",
+			"request_id", reqID,
+			"tenant_id", keyRec.TenantID,
+			"key_id", keyRec.ID,
+			"key_prefix", keyRec.KeyPrefix,
+			"billing_month", dec.BillingMonth,
+			"spent_micro_usd", spent,
+			"budget_micro_usd", dec.LimitMicroUSD,
+		)
+	}
+	if err != nil {
+		logBudgetError(reqID, keyRec, "reconcile", err)
+	}
 }
 
 func logRateLimitRejection(reqID string, keyRec apikey.Record, model string, dec ratelimit.Decision) {

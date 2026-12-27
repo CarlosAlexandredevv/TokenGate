@@ -138,18 +138,18 @@ func handleCreateAPIKey(keys apikey.Store, clock func() time.Time) http.HandlerF
 		}
 
 		created, err := keys.Create(r.Context(), apikey.Record{
-			ID:            id,
-			TenantID:      tenantID,
-			Name:          name,
-			KeyPrefix:     prefix,
-			KeyHash:       hash,
-			AllowedModels: allowedModels,
+			ID:                    id,
+			TenantID:              tenantID,
+			Name:                  name,
+			KeyPrefix:             prefix,
+			KeyHash:               hash,
+			AllowedModels:         allowedModels,
 			RPMLimit:              req.RPMLimit,
 			TPMLimit:              req.TPMLimit,
 			MonthlyBudgetMicroUSD: req.MonthlyBudgetMicroUSD,
 			Status:                apikey.StatusActive,
-			CreatedAt:     now,
-			ExpiresAt:     expiresAt,
+			CreatedAt:             now,
+			ExpiresAt:             expiresAt,
 		})
 		if err != nil {
 			if errors.Is(err, apikey.ErrAlreadyExists) {
