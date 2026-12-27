@@ -47,7 +47,7 @@ flowchart LR
 - **Unified OpenAI-compatible contract:** `POST /v1/chat/completions` supporting both JSON and Server-Sent Events (`text/event-stream`) with accurate input/output token accounting, plus a configurable Mock Provider (latency, `429`/`500` injection, timeouts) for tests, benchmarks, and sandbox demos.
 - **Routing, fallback & distributed circuit breaker:** ordered provider/model chains per route with automatic fallback on timeouts, network errors, `429`, and `5xx` (never on client `4xx`). Circuit breaker state (`CLOSED` -> `OPEN` -> `HALF-OPEN` -> `CLOSED`) is shared in Redis. Responses include `X-Gateway-Provider`, `X-Gateway-Model`, `X-Gateway-Fallback-Count`, and `X-Request-Id`.
 - **Rate limiting & atomic budget enforcement:** per-API-key RPM/TPM limits in Redis (Lua, fail-open), soft-limit alert at 80% of monthly spend (once per billing cycle), and hard-limit blocking at 100% (`402 Payment Required` with `budget_exceeded`). Monthly spend uses integer microdollars in Redis Lua (fail-closed `503 budget_unavailable` on Redis outage) reconciled and rehydrated against PostgreSQL.
-- **Pre-flight PII guardrail:** detects CPF, CNPJ, email, phone numbers, and credit card numbers (with Luhn validation) before forwarding to providers. Per-tenant policy: `off`, `block` (`422 Unprocessable Entity`), or `redact` (`[CPF_1]`, `[EMAIL_1]`, etc.). Audit logs never persist raw PII.
+- **Pre-flight PII guardrail:** detects CPF, CNPJ, email, phone numbers, and credit card numbers (with mod-11/Luhn validation) across all chat message roles before rate limiting, budgeting, or forwarding to providers. Per-key policy (`pii_policy` with `DEFAULT_PII_POLICY` fallback): `off`, `block` (`422 Unprocessable Entity` with `pii_detected`), or one-way `redact` (`[CPF_1]`, `[EMAIL_1]`, etc.). Responses emit `X-Gateway-PII-Action` and `X-Gateway-PII-Count`; logs never store raw PII.
 - **Asynchronous telemetry & auditing:** cost calculated from a versioned per-model pricing table. Detailed request logs are published to **Redis Streams** off the hot path and persisted to PostgreSQL by a dedicated Go worker.
 - **Observability & dashboard:** structured logs with `request_id`, OpenTelemetry traces/metrics, and a Next.js dashboard with metrics (requests, spend vs. budget, error/fallback rates, P50/P95 latency), searchable trace logs, key/route management, and a public Mock Sandbox.
 
@@ -84,6 +84,7 @@ TokenGate/
 |   |       |-- config/     # Environment & runtime configuration
 |   |       |-- fallback/   # Ordered provider fallback executor
 |   |       |-- handler/    # HTTP handlers & auth/governance middleware
+|   |       |-- pii/        # Pre-flight PII guardrail (CPF, CNPJ, card, email, phone)
 |   |       |-- provider/   # OpenAI-compatible & Mock Provider adapters
 |   |       |-- ratelimit/  # Redis Lua per-key RPM/TPM rate limiter
 |   |       `-- store/      # PostgreSQL pool & embedded SQL migrations
@@ -108,7 +109,7 @@ TokenGate/
 
 ### Phase 2 - Governance & Telemetry
 - [x] RPM/TPM rate limiting & atomic monthly budget enforcement (Lua)
-- [ ] Pre-flight PII guardrail (`off`, `block`, `redact`)
+- [x] Pre-flight PII guardrail (`off`, `block`, `redact`)
 - [ ] Streaming SSE with accurate token accounting
 - [ ] Async telemetry pipeline (Redis Streams + Go worker + PostgreSQL)
 - [ ] OpenTelemetry instrumentation & k6 load benchmark
