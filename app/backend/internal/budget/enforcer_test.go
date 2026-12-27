@@ -190,7 +190,60 @@ func TestBUD08ConcurrencyAndIsolation(t *testing.T) {
 	})
 }
 
+type pausingUsageStore struct {
+	*memoryUsageStore
+	onFirstGet func()
+	once       sync.Once
+}
+
+func (p *pausingUsageStore) GetUsage(ctx context.Context, keyID, billingMonth string) (UsageRecord, error) {
+	rec, err := p.memoryUsageStore.GetUsage(ctx, keyID, billingMonth)
+	if p.onFirstGet != nil {
+		p.once.Do(p.onFirstGet)
+	}
+	return rec, err
+}
+
 func TestBUD14RehydrationAndFailClosed(t *testing.T) {
+	t.Run("BUD-14 aborts stale rehydration after Redis eviction and retries fresh PostgreSQL state", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		base := newMemoryUsageStore()
+		alertedAt := now
+		usage := &pausingUsageStore{
+			memoryUsageStore: base,
+			onFirstGet: func() {
+				// Simulate Request B completing and persisting 80 + alerted=true to PostgreSQL,
+				// followed by a Redis flush/eviction while Request A holds the stale (0, nil) read.
+				base.mu.Lock()
+				base.rows["key-stale:2026-12"] = UsageRecord{
+					SpentMicroUSD:      80,
+					SoftLimitAlertedAt: &alertedAt,
+				}
+				base.mu.Unlock()
+				mr.FlushAll()
+			},
+		}
+		enf, _ := newTestEnforcer(t, mr, usage, func() time.Time { return now })
+
+		dec, err := enf.Reserve(context.Background(), "key-stale", 100, 50)
+		if err != nil {
+			t.Fatalf("Reserve: %v", err)
+		}
+		if dec.Allowed || dec.SpentMicroUSD != 80 {
+			t.Fatalf("expected denied against fresh PG spent=80, got %+v", dec)
+		}
+		if got := mr.HGet("budget:key-stale:2026-12", "spent_micro_usd"); got != "80" {
+			t.Errorf("redis spent = %q, want 80", got)
+		}
+		if got := mr.HGet("budget:key-stale:2026-12", "soft_limit_alerted"); got != "1" {
+			t.Errorf("redis soft_limit_alerted = %q, want 1", got)
+		}
+		if calls := base.getCalls.Load(); calls != 2 {
+			t.Errorf("GetUsage calls = %d, want 2 (retried after fencing lock vanished)", calls)
+		}
+	})
+
 	t.Run("BUD-14 rehydrates Redis from PostgreSQL after eviction using HSETNX", func(t *testing.T) {
 		mr := miniredis.RunT(t)
 		now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)

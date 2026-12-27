@@ -26,5 +26,5 @@
 The feature's live state, written as it happens - a compaction gives no warning.
 
 **Settled mid-build:** none
-**Dispatched:** none
+**Dispatched:** Verifier at `b07a29e` (returned - FAIL, 1 finding)
 **Walked:** none

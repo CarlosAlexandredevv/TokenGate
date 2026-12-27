@@ -79,19 +79,42 @@ redis.call("EXPIRE", key, ttlSec)
 return {1, month, newSpent, softTriggered, epoch}
 `)
 
+var acquireLockScript = redis.NewScript(`
+local lockKey = KEYS[1]
+local token = ARGV[1]
+local ttlMs = tonumber(ARGV[2])
+if redis.call("SET", lockKey, token, "NX", "PX", ttlMs) then
+  return 1
+end
+return 0
+`)
+
+var releaseLockScript = redis.NewScript(`
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`)
+
 var hydrateScript = redis.NewScript(`
 local key = KEYS[1]
-local epoch = ARGV[1]
+local lockKey = KEYS[2]
+local token = ARGV[1]
 local spent = ARGV[2]
 local alerted = ARGV[3]
 local ttlSec = tonumber(ARGV[4])
 
-redis.call("HSETNX", key, "epoch", epoch)
+if redis.call("GET", lockKey) ~= token then
+  return 0
+end
+
+redis.call("HSETNX", key, "epoch", token)
 redis.call("HSETNX", key, "spent_micro_usd", spent)
 redis.call("HSETNX", key, "soft_limit_alerted", alerted)
 if redis.call("TTL", key) < 0 then
   redis.call("EXPIRE", key, ttlSec)
 end
+redis.call("DEL", lockKey)
 return 1
 `)
 
@@ -195,18 +218,51 @@ func (r *RedisEnforcer) Reserve(ctx context.Context, keyID string, budgetMicroUS
 		ttlSec = 1
 	}
 
-	status, month, spent, softTriggered, epoch, err := r.evalReserve(ctx, prefix, nowSec, budgetMicroUSD, estimatedMicroUSD, ttlSec)
-	if err != nil {
-		return Decision{}, err
-	}
+	const (
+		hydrateLockTTLMs   = 3000
+		maxHydrateAttempts = 5
+		hydrateRetryWait   = 20 * time.Millisecond
+	)
 
-	if status == -1 {
-		rec, err := r.usage.GetUsage(ctx, keyID, month)
+	var (
+		status        int64
+		month         string
+		spent         int64
+		softTriggered bool
+		epoch         string
+		err           error
+	)
+
+	for attempt := 0; attempt < maxHydrateAttempts; attempt++ {
+		status, month, spent, softTriggered, epoch, err = r.evalReserve(ctx, prefix, nowSec, budgetMicroUSD, estimatedMicroUSD, ttlSec)
 		if err != nil {
 			return Decision{}, err
 		}
-		newEpoch, err := generateEpoch()
+		if status != -1 {
+			break
+		}
+
+		lockKey := "budget_lock:" + keyID + ":" + month
+		token, err := generateEpoch()
 		if err != nil {
+			return Decision{}, err
+		}
+		acquired, err := acquireLockScript.Run(ctx, r.client, []string{lockKey}, token, hydrateLockTTLMs).Int64()
+		if err != nil {
+			return Decision{}, err
+		}
+		if acquired != 1 {
+			select {
+			case <-ctx.Done():
+				return Decision{}, ctx.Err()
+			case <-time.After(hydrateRetryWait):
+			}
+			continue
+		}
+
+		rec, err := r.usage.GetUsage(ctx, keyID, month)
+		if err != nil {
+			r.releaseLock(ctx, lockKey, token)
 			return Decision{}, err
 		}
 		alerted := "0"
@@ -214,17 +270,26 @@ func (r *RedisEnforcer) Reserve(ctx context.Context, keyID string, budgetMicroUS
 			alerted = "1"
 		}
 		key := prefix + ":" + month
-		if err := hydrateScript.Run(ctx, r.client, []string{key}, newEpoch, rec.SpentMicroUSD, alerted, ttlSec).Err(); err != nil {
+		hydrated, err := hydrateScript.Run(ctx, r.client, []string{key, lockKey}, token, rec.SpentMicroUSD, alerted, ttlSec).Int64()
+		if err != nil {
+			r.releaseLock(ctx, lockKey, token)
 			return Decision{}, err
+		}
+		if hydrated != 1 {
+			// Fencing lock vanished (eviction/flush/expiry) while reading PostgreSQL; retry with fresh read.
+			continue
 		}
 
 		status, month, spent, softTriggered, epoch, err = r.evalReserve(ctx, prefix, nowSec, budgetMicroUSD, estimatedMicroUSD, ttlSec)
 		if err != nil {
 			return Decision{}, err
 		}
-		if status == -1 {
-			return Decision{}, ErrCacheMissAfterHydrate
+		if status != -1 {
+			break
 		}
+	}
+	if status == -1 {
+		return Decision{}, ErrCacheMissAfterHydrate
 	}
 
 	allowed := status == 1
@@ -339,6 +404,12 @@ func (r *RedisEnforcer) evalReserve(ctx context.Context, prefix string, nowSec, 
 		return 0, "", 0, false, "", fmt.Errorf("unexpected reserve script result length %d", len(res))
 	}
 	return asInt64(res[0]), asString(res[1]), asInt64(res[2]), asInt64(res[3]) == 1, asString(res[4]), nil
+}
+
+func (r *RedisEnforcer) releaseLock(reqCtx context.Context, lockKey, token string) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(reqCtx), 500*time.Millisecond)
+	defer cancel()
+	_ = releaseLockScript.Run(rctx, r.client, []string{lockKey}, token).Err()
 }
 
 func (r *RedisEnforcer) nowSecArg() int64 {
