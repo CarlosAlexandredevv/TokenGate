@@ -31,11 +31,11 @@
 
 ## Handoff
 
-- **Feature**: `docs/specs/006-rate-limiting/`
-- **Phase / Slice**: Complete (verified PASS, 0 findings; ready for PR review / push when approved)
-- **Completed**: `001`, `002`, `003`, `004`, `005`, `006` (`S1`–`S4` + `RL-16` subtest `b589855`)
+- **Feature**: `docs/specs/007-atomic-budget/`
+- **Phase / Slice**: Complete (Verifier finding closed by `f19dde3`, `check_proofs` 17 pass / 0 fail; ready for push/PR when approved)
+- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007` (`S1`–`S4` + fix `f19dde3`)
 - **In-progress**: none
-- **Next step**: Open PR for `feat/006-rate-limiting` when user approves push, or proceed to spec `007-atomic-budget`.
+- **Next step**: Open PR for `feat/007-atomic-budget` when user approves push, or proceed to next Phase 2 spec (PII guardrail, SSE streaming, or async telemetry).
 - **Blockers**: none
 - **Uncommitted files**: none
-- **Branch**: `feat/006-rate-limiting`
+- **Branch**: `feat/007-atomic-budget`
