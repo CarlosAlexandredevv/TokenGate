@@ -1,6 +1,6 @@
 # TokenGate
 
-> **Status:** Active development (Phase 1 - Core Proxy).
+> **Status:** Active development (Phase 2 - Governance & Telemetry).
 
 **TokenGate** is a multi-tenant AI Gateway written in Go that sits between client applications and LLM providers (OpenAI, Anthropic, Google Gemini). It provides a single OpenAI-compatible API (`POST /v1/chat/completions`) with built-in resilience, cost governance, PII protection, and asynchronous observability.
 
@@ -46,7 +46,7 @@ flowchart LR
 - **Multi-tenant virtual keys:** `sk-gw-<random>` keys stored as secure hashes (shown once at creation), scoped to allowed models/routes, RPM/TPM limits, monthly USD budget, and status (`active` / `revoked`). Provider API keys never leave the gateway.
 - **Unified OpenAI-compatible contract:** `POST /v1/chat/completions` supporting both JSON and Server-Sent Events (`text/event-stream`) with accurate input/output token accounting, plus a configurable Mock Provider (latency, `429`/`500` injection, timeouts) for tests, benchmarks, and sandbox demos.
 - **Routing, fallback & distributed circuit breaker:** ordered provider/model chains per route with automatic fallback on timeouts, network errors, `429`, and `5xx` (never on client `4xx`). Circuit breaker state (`CLOSED` -> `OPEN` -> `HALF-OPEN` -> `CLOSED`) is shared in Redis. Responses include `X-Gateway-Provider`, `X-Gateway-Model`, `X-Gateway-Fallback-Count`, and `X-Request-Id`.
-- **Rate limiting & atomic budget enforcement:** per-tenant RPM/TPM limits in Redis, soft-limit alert at 80% of monthly spend (once per billing cycle), and hard-limit blocking at 100% (`402`/`429` with `budget_exceeded`). Concurrent spend updates use atomic Redis operations (Lua script) reconciled to PostgreSQL.
+- **Rate limiting & atomic budget enforcement:** per-API-key RPM/TPM limits in Redis (Lua, fail-open), soft-limit alert at 80% of monthly spend (once per billing cycle), and hard-limit blocking at 100% (`402 Payment Required` with `budget_exceeded`). Monthly spend uses integer microdollars in Redis Lua (fail-closed `503 budget_unavailable` on Redis outage) reconciled and rehydrated against PostgreSQL.
 - **Pre-flight PII guardrail:** detects CPF, CNPJ, email, phone numbers, and credit card numbers (with Luhn validation) before forwarding to providers. Per-tenant policy: `off`, `block` (`422 Unprocessable Entity`), or `redact` (`[CPF_1]`, `[EMAIL_1]`, etc.). Audit logs never persist raw PII.
 - **Asynchronous telemetry & auditing:** cost calculated from a versioned per-model pricing table. Detailed request logs are published to **Redis Streams** off the hot path and persisted to PostgreSQL by a dedicated Go worker.
 - **Observability & dashboard:** structured logs with `request_id`, OpenTelemetry traces/metrics, and a Next.js dashboard with metrics (requests, spend vs. budget, error/fallback rates, P50/P95 latency), searchable trace logs, key/route management, and a public Mock Sandbox.
@@ -67,7 +67,7 @@ Formal decision records will live in `docs/adr/` as the architecture evolves. St
 
 ---
 
-## Planned Repository Structure
+## Repository Structure
 
 ```text
 TokenGate/
@@ -75,17 +75,23 @@ TokenGate/
 |   |-- backend/
 |   |   |-- go.mod
 |   |   |-- cmd/
-|   |   |   |-- gateway/  # HTTP proxy entrypoint
-|   |   |   `-- worker/   # Telemetry worker (planned)
+|   |   |   |-- gateway/    # HTTP proxy entrypoint
+|   |   |   `-- worker/     # Telemetry worker (planned)
 |   |   `-- internal/
-|   |       |-- config/   # Environment & runtime configuration
-|   |       |-- handler/  # HTTP handlers & middleware
-|   |       `-- provider/ # Provider adapters & Mock Provider
-|   `-- frontend/         # Next.js dashboard & sandbox (planned, Phase 3)
+|   |       |-- apikey/     # Virtual API key generation, hashing, and PG store
+|   |       |-- breaker/    # Redis-backed distributed circuit breaker
+|   |       |-- budget/     # Atomic monthly micro-USD budget, pricing cache, PG usage
+|   |       |-- config/     # Environment & runtime configuration
+|   |       |-- fallback/   # Ordered provider fallback executor
+|   |       |-- handler/    # HTTP handlers & auth/governance middleware
+|   |       |-- provider/   # OpenAI-compatible & Mock Provider adapters
+|   |       |-- ratelimit/  # Redis Lua per-key RPM/TPM rate limiter
+|   |       `-- store/      # PostgreSQL pool & embedded SQL migrations
+|   `-- frontend/           # Next.js dashboard & sandbox (planned, Phase 3)
 |-- docs/
-|   |-- specs/            # Feature specs (SDD)
-|   `-- adr/              # Architecture Decision Records
-`-- docker-compose.yml    # Full local stack (planned)
+|   |-- specs/              # Feature specs (SDD)
+|   `-- adr/                # Architecture Decision Records
+`-- docker-compose.yml      # Local PostgreSQL & Redis stack
 ```
 
 ---
@@ -101,7 +107,7 @@ TokenGate/
 - [x] Resilience tests (`CLOSED` -> `OPEN` -> `HALF-OPEN` -> `CLOSED`, fallback behavior)
 
 ### Phase 2 - Governance & Telemetry
-- [ ] RPM/TPM rate limiting & atomic monthly budget enforcement (Lua)
+- [x] RPM/TPM rate limiting & atomic monthly budget enforcement (Lua)
 - [ ] Pre-flight PII guardrail (`off`, `block`, `redact`)
 - [ ] Streaming SSE with accurate token accounting
 - [ ] Async telemetry pipeline (Redis Streams + Go worker + PostgreSQL)
@@ -133,19 +139,18 @@ Target: **< 30 ms P95 gateway overhead** measured against the built-in Mock Prov
 
 ## Getting Started
 
-Currently the repository contains only the initial Go scaffold.
-
-**Prerequisites:** Go `1.27+`
+**Prerequisites:** Go `1.27+` and Docker (for local PostgreSQL and Redis)
 
 ```bash
+# Start PostgreSQL and Redis
+docker compose up -d
+
+# Copy and fill required environment variables (DATABASE_URL, REDIS_URL, ADMIN_API_KEY)
+cp .env.example .env
+
+# Run the gateway (embedded SQL migrations run automatically at startup)
 cd app/backend
 go run ./cmd/gateway
-```
-
-Once Phase 1 is complete, a single command will start the full stack:
-
-```bash
-docker compose up
 ```
 
 ---
