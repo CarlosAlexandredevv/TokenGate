@@ -422,4 +422,47 @@ func TestPII13AndPII14SafeObservability(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("PII-14 never writes raw PII or message content to headers, 422 body, or logs across all outcomes", func(t *testing.T) {
+		secretCPF := "529.982.247-25"
+		secretMsg := "unique-prompt-sentinel-value"
+		body := `{"model":"mock","messages":[{"role":"user","content":"` + secretMsg + ` ` + secretCPF + `"}]}`
+		cleanBody := `{"model":"mock","messages":[{"role":"user","content":"` + secretMsg + `"}]}`
+		for _, tc := range []struct {
+			name   string
+			policy string
+			req    string
+			status int
+		}{
+			{"off", "off", body, http.StatusOK},
+			{"none", "block", cleanBody, http.StatusOK},
+			{"blocked", "block", body, http.StatusUnprocessableEntity},
+			{"redacted", "redact", body, http.StatusOK},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				logs := captureLogs(t)
+				store := newMemoryKeyStore()
+				p := tc.policy
+				key := newKeyWithPolicy(t, store, &p, nil, nil)
+				mux := NewMux(newTestExecutor(t, &spyProvider{name: "spy"}), store, testAdminKey)
+				rr := postChat(mux, key, tc.req)
+				if rr.Code != tc.status {
+					t.Fatalf("status = %d, want %d", rr.Code, tc.status)
+				}
+				for _, vals := range rr.Header() {
+					for _, v := range vals {
+						if strings.Contains(v, secretCPF) || strings.Contains(v, secretMsg) {
+							t.Errorf("header leaked raw PII or content: %q", v)
+						}
+					}
+				}
+				if tc.status == http.StatusUnprocessableEntity && (strings.Contains(rr.Body.String(), secretCPF) || strings.Contains(rr.Body.String(), secretMsg)) {
+					t.Errorf("422 body leaked raw PII or content: %s", rr.Body.String())
+				}
+				if strings.Contains(logs.String(), secretCPF) || strings.Contains(logs.String(), secretMsg) {
+					t.Errorf("logs leaked raw PII or content: %s", logs.String())
+				}
+			})
+		}
+	})
 }
