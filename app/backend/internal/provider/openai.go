@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,12 +11,14 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
 const (
 	DefaultOpenAIBaseURL     = "https://api.openai.com/v1"
 	maxUpstreamResponseBytes = 4 << 20 // 4 MiB
+	maxSSELineBytes          = 1 << 20 // 1 MiB per SSE line
 	maxErrorMessageBytes     = 256
 	maxErrorFieldBytes       = 256 // type and code
 )
@@ -188,8 +191,7 @@ func (o *OpenAICompatible) ChatCompletion(ctx context.Context, req ChatRequest) 
 		}
 	}
 
-	switch {
-	case resp.StatusCode == http.StatusOK:
+	if resp.StatusCode == http.StatusOK {
 		var out ChatResponse
 		if err := json.Unmarshal(body, &out); err != nil || len(out.Choices) == 0 {
 			return ChatResponse{}, &Error{
@@ -200,24 +202,313 @@ func (o *OpenAICompatible) ChatCompletion(ctx context.Context, req ChatRequest) 
 			}
 		}
 		return out, nil
+	}
 
-	case resp.StatusCode >= 300 && resp.StatusCode < 400:
-		return ChatResponse{}, &Error{
+	return ChatResponse{}, o.errorFromStatus(resp.StatusCode, body)
+}
+
+// ChatCompletionStream sends a streaming SSE chat completion request to the upstream endpoint.
+// It always requests stream_options.include_usage=true so the gateway receives exact token usage.
+func (o *OpenAICompatible) ChatCompletionStream(ctx context.Context, req ChatRequest) (Stream, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	model := req.Model
+	if o.model != "" {
+		model = o.model
+	}
+
+	payload, err := json.Marshal(struct {
+		Model         string         `json:"model"`
+		Messages      []Message      `json:"messages"`
+		Stream        bool           `json:"stream"`
+		StreamOptions *StreamOptions `json:"stream_options,omitempty"`
+	}{
+		Model:         model,
+		Messages:      req.Messages,
+		Stream:        true,
+		StreamOptions: &StreamOptions{IncludeUsage: true},
+	})
+	if err != nil {
+		return nil, errors.New("failed to encode upstream request")
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, o.endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, errors.New("failed to build upstream request")
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream")
+	httpReq.Header.Set("Authorization", "Bearer "+o.apiKey)
+
+	resp, err := o.client.Do(httpReq)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("upstream request aborted: %w", ctxErr)
+		}
+		return nil, &Error{
+			StatusCode: http.StatusBadGateway,
+			Type:       "server_error",
+			Code:       "upstream_error",
+			Message:    "upstream provider request failed",
+		}
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		defer func() { _ = resp.Body.Close() }()
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamResponseBytes+1))
+		if readErr != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, fmt.Errorf("upstream request aborted: %w", ctxErr)
+			}
+			return nil, &Error{
+				StatusCode: http.StatusBadGateway,
+				Type:       "server_error",
+				Code:       "invalid_upstream_response",
+				Message:    "failed to read upstream response",
+			}
+		}
+		return nil, o.errorFromStatus(resp.StatusCode, body)
+	}
+
+	if ct := strings.TrimSpace(resp.Header.Get("Content-Type")); ct != "" && !strings.HasPrefix(strings.ToLower(ct), "text/event-stream") {
+		_ = resp.Body.Close()
+		return nil, &Error{
+			StatusCode: http.StatusBadGateway,
+			Type:       "server_error",
+			Code:       "invalid_upstream_response",
+			Message:    "upstream did not return text/event-stream",
+		}
+	}
+
+	return &openAISSEStream{
+		body:   resp.Body,
+		reader: bufio.NewReaderSize(resp.Body, 32*1024),
+		apiKey: o.apiKey,
+	}, nil
+}
+
+type openAISSEStream struct {
+	mu          sync.Mutex
+	body        io.ReadCloser
+	reader      *bufio.Reader
+	apiKey      string
+	closed      bool
+	done        bool
+	sawAnyChunk bool
+	sawTerminal bool // true once finish_reason or usage chunk was observed
+}
+
+func (s *openAISSEStream) Next(ctx context.Context) (StreamChunk, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return StreamChunk{}, err
+		}
+
+		s.mu.Lock()
+		if s.closed || s.done {
+			s.mu.Unlock()
+			return StreamChunk{}, io.EOF
+		}
+		s.mu.Unlock()
+
+		line, err := readBoundedLine(s.reader, maxSSELineBytes)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return StreamChunk{}, fmt.Errorf("upstream stream aborted: %w", ctxErr)
+			}
+			if errors.Is(err, errSSELineTooLong) {
+				return StreamChunk{}, &Error{
+					StatusCode: http.StatusBadGateway,
+					Type:       "server_error",
+					Code:       "invalid_upstream_response",
+					Message:    "upstream SSE line exceeded maximum allowed size",
+				}
+			}
+			if errors.Is(err, io.EOF) {
+				// Process any final line without trailing newline before returning EOF.
+				if strings.TrimSpace(line) != "" {
+					chunk, done, parseErr := s.parseSSELine(line)
+					if parseErr != nil {
+						return StreamChunk{}, parseErr
+					}
+					if done {
+						s.markDone()
+						return StreamChunk{}, io.EOF
+					}
+					if chunk != nil {
+						s.recordChunk(*chunk)
+						return *chunk, nil
+					}
+				}
+				s.mu.Lock()
+				sawAny := s.sawAnyChunk
+				sawTerm := s.sawTerminal
+				s.done = true
+				s.mu.Unlock()
+				if sawAny && !sawTerm {
+					return StreamChunk{}, &Error{
+						StatusCode: http.StatusBadGateway,
+						Type:       "server_error",
+						Code:       "stream_error",
+						Message:    "upstream stream terminated unexpectedly",
+					}
+				}
+				return StreamChunk{}, io.EOF
+			}
+			return StreamChunk{}, &Error{
+				StatusCode: http.StatusBadGateway,
+				Type:       "server_error",
+				Code:       "stream_error",
+				Message:    "failed to read upstream SSE stream",
+			}
+		}
+
+		chunk, done, parseErr := s.parseSSELine(line)
+		if parseErr != nil {
+			return StreamChunk{}, parseErr
+		}
+		if done {
+			s.markDone()
+			return StreamChunk{}, io.EOF
+		}
+		if chunk != nil {
+			s.recordChunk(*chunk)
+			return *chunk, nil
+		}
+	}
+}
+
+func (s *openAISSEStream) parseSSELine(line string) (*StreamChunk, bool, error) {
+	line = strings.TrimRight(line, "\r\n")
+	if line == "" || strings.HasPrefix(line, ":") {
+		return nil, false, nil
+	}
+	if !strings.HasPrefix(line, "data:") {
+		return nil, false, nil
+	}
+
+	data := strings.TrimPrefix(line, "data:")
+	data = strings.TrimPrefix(data, " ")
+	data = strings.TrimSpace(data)
+	if data == "" {
+		return nil, false, nil
+	}
+	if data == "[DONE]" {
+		return nil, true, nil
+	}
+
+	var chunk StreamChunk
+	if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+		return nil, false, &Error{
+			StatusCode: http.StatusBadGateway,
+			Type:       "server_error",
+			Code:       "invalid_upstream_response",
+			Message:    "upstream returned malformed SSE chunk",
+		}
+	}
+
+	if len(chunk.Choices) == 0 && chunk.Usage == nil {
+		var env upstreamErrorEnvelope
+		if json.Unmarshal([]byte(data), &env) == nil &&
+			(strings.TrimSpace(env.Error.Message) != "" || strings.TrimSpace(env.Error.Code) != "" || strings.TrimSpace(env.Error.Type) != "") {
+			errType := "server_error"
+			errCode := "stream_error"
+			msg := "upstream stream error"
+			if t, ok := sanitizeUpstreamErrorField(env.Error.Type, s.apiKey, maxErrorFieldBytes); ok {
+				errType = t
+			}
+			if c, ok := sanitizeUpstreamErrorField(env.Error.Code, s.apiKey, maxErrorFieldBytes); ok {
+				errCode = c
+			}
+			if m, ok := sanitizeUpstreamErrorField(env.Error.Message, s.apiKey, maxErrorMessageBytes); ok {
+				msg = m
+			}
+			return nil, false, &Error{
+				StatusCode: http.StatusBadGateway,
+				Type:       errType,
+				Code:       errCode,
+				Message:    msg,
+			}
+		}
+		return nil, false, nil
+	}
+
+	return &chunk, false, nil
+}
+
+func (s *openAISSEStream) recordChunk(chunk StreamChunk) {
+	s.mu.Lock()
+	s.sawAnyChunk = true
+	if chunk.Usage != nil {
+		s.sawTerminal = true
+	}
+	for _, ch := range chunk.Choices {
+		if ch.FinishReason != nil && *ch.FinishReason != "" {
+			s.sawTerminal = true
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *openAISSEStream) markDone() {
+	s.mu.Lock()
+	s.done = true
+	s.mu.Unlock()
+}
+
+func (s *openAISSEStream) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	s.mu.Unlock()
+	return s.body.Close()
+}
+
+var errSSELineTooLong = errors.New("sse line exceeds maximum allowed size")
+
+func readBoundedLine(r *bufio.Reader, maxBytes int) (string, error) {
+	var buf bytes.Buffer
+	for {
+		frag, isPrefix, err := r.ReadLine()
+		if len(frag) > 0 {
+			if buf.Len()+len(frag) > maxBytes {
+				return "", errSSELineTooLong
+			}
+			buf.Write(frag)
+		}
+		if err != nil {
+			return buf.String(), err
+		}
+		if !isPrefix {
+			return buf.String(), nil
+		}
+	}
+}
+
+func (o *OpenAICompatible) errorFromStatus(status int, body []byte) *Error {
+	switch {
+	case status >= 300 && status < 400:
+		return &Error{
 			StatusCode: http.StatusBadGateway,
 			Type:       "server_error",
 			Code:       "upstream_redirect",
 			Message:    "upstream provider returned a redirect",
 		}
 
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return ChatResponse{}, &Error{
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return &Error{
 			StatusCode: http.StatusBadGateway,
 			Type:       "server_error",
 			Code:       "upstream_auth_error",
 			Message:    "upstream provider authentication failed",
 		}
 
-	case resp.StatusCode == http.StatusTooManyRequests:
+	case status == http.StatusTooManyRequests:
 		code := "rate_limit_exceeded"
 		var env upstreamErrorEnvelope
 		if json.Unmarshal(body, &env) == nil {
@@ -225,26 +516,26 @@ func (o *OpenAICompatible) ChatCompletion(ctx context.Context, req ChatRequest) 
 				code = c
 			}
 		}
-		return ChatResponse{}, &Error{
+		return &Error{
 			StatusCode: http.StatusTooManyRequests,
 			Type:       "rate_limit_error",
 			Code:       code,
 			Message:    "upstream provider rate limit exceeded",
 		}
 
-	case resp.StatusCode >= 400 && resp.StatusCode < 500:
-		return ChatResponse{}, o.clientErrorFromBody(resp.StatusCode, body)
+	case status >= 400 && status < 500:
+		return o.clientErrorFromBody(status, body)
 
-	case resp.StatusCode >= 500 && resp.StatusCode < 600:
-		return ChatResponse{}, &Error{
-			StatusCode: resp.StatusCode,
+	case status >= 500 && status < 600:
+		return &Error{
+			StatusCode: status,
 			Type:       "server_error",
 			Code:       "upstream_error",
-			Message:    fmt.Sprintf("upstream provider error (status %d)", resp.StatusCode),
+			Message:    fmt.Sprintf("upstream provider error (status %d)", status),
 		}
 
 	default:
-		return ChatResponse{}, &Error{
+		return &Error{
 			StatusCode: http.StatusBadGateway,
 			Type:       "server_error",
 			Code:       "invalid_upstream_response",

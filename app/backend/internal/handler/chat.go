@@ -104,7 +104,7 @@ func handleChatCompletionsWithAllGovernance(exec *fallback.Executor, limiter rat
 			rlDec     ratelimit.Decision
 			estTokens int
 		)
-		if limiter != nil || enforcer != nil {
+		if limiter != nil || enforcer != nil || req.Stream {
 			estTokens = ratelimit.EstimatePromptTokens(req.Messages)
 		}
 		if limiter != nil {
@@ -155,6 +155,11 @@ func handleChatCompletionsWithAllGovernance(exec *fallback.Executor, limiter rat
 				}
 				budgetEnforced = true
 			}
+		}
+
+		if req.Stream {
+			handleStreamingChat(w, r, start, reqID, keyRec, req, exec, limiter, rlDec, enforcer, budgetDec, budgetEnforced, estTokens, piiRes)
+			return
 		}
 
 		res, err := exec.Execute(r.Context(), req)
@@ -266,8 +271,8 @@ func validateChatRequest(req *provider.ChatRequest) error {
 	if req.Model == "" {
 		return errors.New("model is required")
 	}
-	if req.Stream {
-		return errors.New("streaming is not supported yet")
+	if !req.Stream && req.StreamOptions != nil {
+		return errors.New("stream_options is only allowed when stream is true")
 	}
 	if len(req.Messages) == 0 {
 		return errors.New("messages must contain at least one item")
@@ -419,7 +424,7 @@ func reconcileBudget(reqCtx context.Context, h http.Header, enforcer budget.Enfo
 	defer cancel()
 
 	rec, err := enforcer.Reconcile(rctx, keyRec.ID, dec, actualCost)
-	if rec.OK {
+	if rec.OK && h != nil {
 		rem := max(int64(0), dec.LimitMicroUSD-rec.SpentMicroUSD)
 		h.Set("X-Budget-Remaining-Micro-USD", strconv.FormatInt(rem, 10))
 	}
@@ -428,7 +433,9 @@ func reconcileBudget(reqCtx context.Context, h http.Header, enforcer budget.Enfo
 		if !rec.OK {
 			spent = dec.SpentMicroUSD
 		}
-		h.Set("X-Budget-Warning", "soft_limit_reached")
+		if h != nil {
+			h.Set("X-Budget-Warning", "soft_limit_reached")
+		}
 		slog.Default().Warn("budget_soft_limit_reached",
 			"request_id", reqID,
 			"tenant_id", keyRec.TenantID,
@@ -490,7 +497,7 @@ func reconcileTPM(reqCtx context.Context, h http.Header, limiter ratelimit.Limit
 		logRateLimitError(reqID, keyRec, "reconcile", err)
 		return
 	}
-	if ok {
+	if ok && h != nil {
 		h.Set("X-RateLimit-Remaining-Tokens", strconv.Itoa(max(0, rem)))
 	}
 }
@@ -521,4 +528,313 @@ func logChatRequest(reqID string, keyRec apikey.Record, providerName, model stri
 		return
 	}
 	slog.Default().Info("chat completion handled", attrs...)
+}
+
+func handleStreamingChat(
+	w http.ResponseWriter,
+	r *http.Request,
+	start time.Time,
+	reqID string,
+	keyRec apikey.Record,
+	req provider.ChatRequest,
+	exec *fallback.Executor,
+	limiter ratelimit.Limiter,
+	rlDec ratelimit.Decision,
+	enforcer budget.Enforcer,
+	budgetDec budget.Decision,
+	budgetEnforced bool,
+	estTokens int,
+	piiRes pii.Result,
+) {
+	res, err := exec.ExecuteStream(r.Context(), req)
+	if err != nil {
+		if limiter != nil && !rlDec.FailOpen && rlDec.ReservedTokens > 0 {
+			reconcileTPM(r.Context(), w.Header(), limiter, reqID, keyRec, rlDec, -rlDec.ReservedTokens)
+		}
+		if budgetEnforced {
+			refundBudget(r.Context(), enforcer, reqID, keyRec, budgetDec)
+		}
+		providerName := ""
+		fallbackCount := 0
+		skippedOpen := 0
+		var attemptErr *fallback.AttemptError
+		if errors.As(err, &attemptErr) {
+			providerName = attemptErr.Provider
+			fallbackCount = attemptErr.FallbackCount
+			skippedOpen = attemptErr.SkippedOpenCount
+		}
+		w.Header().Set("X-Gateway-Provider", providerName)
+		w.Header().Set("X-Gateway-Model", req.Model)
+		w.Header().Set("X-Gateway-Fallback-Count", strconv.Itoa(fallbackCount))
+
+		if errors.Is(err, fallback.ErrAllProvidersUnavailable) {
+			writeError(w, http.StatusServiceUnavailable, "server_error", "all_providers_unavailable", "all upstream providers are unavailable")
+			logStreamChatRequest(reqID, keyRec, providerName, req.Model, http.StatusServiceUnavailable, time.Since(start), 0, provider.Usage{}, "", fallbackCount, skippedOpen, "server_error", "all_providers_unavailable", piiRes)
+			return
+		}
+		if errors.Is(err, context.Canceled) && errors.Is(r.Context().Err(), context.Canceled) {
+			logStreamChatRequest(reqID, keyRec, providerName, req.Model, 0, time.Since(start), 0, provider.Usage{}, "", fallbackCount, skippedOpen, "client_closed", "request_canceled", piiRes)
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			writeError(w, http.StatusGatewayTimeout, "timeout_error", "upstream_timeout", "upstream provider timed out")
+			logStreamChatRequest(reqID, keyRec, providerName, req.Model, http.StatusGatewayTimeout, time.Since(start), 0, provider.Usage{}, "", fallbackCount, skippedOpen, "timeout_error", "upstream_timeout", piiRes)
+			return
+		}
+		var provErr *provider.Error
+		if errors.As(err, &provErr) {
+			writeError(w, provErr.StatusCode, provErr.Type, provErr.Code, provErr.Message)
+			logStreamChatRequest(reqID, keyRec, providerName, req.Model, provErr.StatusCode, time.Since(start), 0, provider.Usage{}, "", fallbackCount, skippedOpen, provErr.Type, provErr.Code, piiRes)
+			return
+		}
+		writeError(w, http.StatusBadGateway, "server_error", "upstream_error", "upstream provider error")
+		logStreamChatRequest(reqID, keyRec, providerName, req.Model, http.StatusBadGateway, time.Since(start), 0, provider.Usage{}, "", fallbackCount, skippedOpen, "server_error", "upstream_error", piiRes)
+		return
+	}
+
+	ttft := time.Since(start)
+	defer res.Finish(fallback.StreamOutcomeCanceled)
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("X-Gateway-Provider", res.Provider)
+	w.Header().Set("X-Gateway-Model", req.Model)
+	w.Header().Set("X-Gateway-Fallback-Count", strconv.Itoa(res.FallbackCount))
+	w.WriteHeader(http.StatusOK)
+
+	clientWantsUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
+	var (
+		completionBuf strings.Builder
+		upstreamUsage *provider.Usage
+		resolvedModel string
+		outcome       = fallback.StreamOutcomeSuccess
+		logStatus     = http.StatusOK
+		logErrType    string
+		logErrCode    string
+	)
+
+	writeChunk := func(chunk provider.StreamChunk) error {
+		if m := strings.TrimSpace(chunk.Model); m != "" {
+			resolvedModel = m
+		}
+		for _, ch := range chunk.Choices {
+			if ch.Delta.Content != "" {
+				completionBuf.WriteString(ch.Delta.Content)
+			}
+		}
+		if chunk.Usage != nil {
+			u := *chunk.Usage
+			upstreamUsage = &u
+		}
+
+		out := chunk
+		if !clientWantsUsage {
+			if len(out.Choices) == 0 && out.Usage != nil {
+				return nil
+			}
+			if out.Usage != nil {
+				out.Usage = nil
+			}
+		}
+
+		payload, mErr := json.Marshal(out)
+		if mErr != nil {
+			return mErr
+		}
+		if _, wErr := w.Write([]byte("data: ")); wErr != nil {
+			return wErr
+		}
+		if _, wErr := w.Write(payload); wErr != nil {
+			return wErr
+		}
+		if _, wErr := w.Write([]byte("\n\n")); wErr != nil {
+			return wErr
+		}
+		_ = rc.Flush()
+		return nil
+	}
+
+	if wErr := writeChunk(res.FirstChunk); wErr != nil {
+		outcome = fallback.StreamOutcomeCanceled
+		logStatus = 0
+		logErrType = "client_closed"
+		logErrCode = "request_canceled"
+	} else {
+		for {
+			chunk, nextErr := res.Stream.Next(r.Context())
+			if nextErr == nil {
+				if wErr := writeChunk(chunk); wErr != nil {
+					outcome = fallback.StreamOutcomeCanceled
+					logStatus = 0
+					logErrType = "client_closed"
+					logErrCode = "request_canceled"
+					break
+				}
+				continue
+			}
+
+			if errors.Is(nextErr, io.EOF) {
+				if _, wErr := w.Write([]byte("data: [DONE]\n\n")); wErr != nil {
+					outcome = fallback.StreamOutcomeCanceled
+					logStatus = 0
+					logErrType = "client_closed"
+					logErrCode = "request_canceled"
+					break
+				}
+				_ = rc.Flush()
+				outcome = fallback.StreamOutcomeSuccess
+				break
+			}
+
+			if errors.Is(r.Context().Err(), context.Canceled) || errors.Is(nextErr, context.Canceled) {
+				outcome = fallback.StreamOutcomeCanceled
+				logStatus = 0
+				logErrType = "client_closed"
+				logErrCode = "request_canceled"
+				break
+			}
+
+			outcome = fallback.StreamOutcomeFailure
+			logErrType = "server_error"
+			logErrCode = "stream_error"
+			errMsg := "upstream stream failed"
+			var provErr *provider.Error
+			if errors.As(nextErr, &provErr) {
+				if provErr.Type != "" {
+					logErrType = provErr.Type
+				}
+				if provErr.Code != "" {
+					logErrCode = provErr.Code
+				}
+				if provErr.Message != "" {
+					errMsg = provErr.Message
+				}
+			}
+			writeSSEError(w, rc, logErrType, logErrCode, errMsg)
+			break
+		}
+	}
+
+	res.Finish(outcome)
+
+	finalUsage, usageSource := resolveStreamUsage(upstreamUsage, estTokens, completionBuf.String())
+
+	if limiter != nil && !rlDec.FailOpen {
+		delta := finalUsage.TotalTokens - rlDec.ReservedTokens
+		if delta != 0 {
+			reconcileTPM(r.Context(), nil, limiter, reqID, keyRec, rlDec, delta)
+		}
+	}
+
+	if budgetEnforced {
+		model := resolvedModel
+		if model == "" {
+			model = req.Model
+		}
+		priceCtx, priceCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 500*time.Millisecond)
+		price := enforcer.PriceFor(priceCtx, model)
+		priceCancel()
+		actualCost := budget.CalculateCostMicroUSD(finalUsage.PromptTokens, finalUsage.CompletionTokens, price)
+		reconcileBudget(r.Context(), nil, enforcer, reqID, keyRec, budgetDec, actualCost)
+	}
+
+	logStreamChatRequest(reqID, keyRec, res.Provider, req.Model, logStatus, time.Since(start), ttft, finalUsage, usageSource, res.FallbackCount, res.SkippedOpenCount, logErrType, logErrCode, piiRes)
+}
+
+func writeSSEError(w http.ResponseWriter, rc *http.ResponseController, errType, code, message string) {
+	payload, err := json.Marshal(errorEnvelope{
+		Error: errorBody{
+			Message: message,
+			Type:    errType,
+			Code:    code,
+		},
+	})
+	if err != nil {
+		return
+	}
+	_, _ = w.Write([]byte("event: error\ndata: "))
+	_, _ = w.Write(payload)
+	_, _ = w.Write([]byte("\n\n"))
+	_ = rc.Flush()
+}
+
+func resolveStreamUsage(upstream *provider.Usage, estPromptTokens int, completionText string) (provider.Usage, string) {
+	if upstream != nil {
+		pt := max(0, upstream.PromptTokens)
+		ct := max(0, upstream.CompletionTokens)
+		tt := max(0, upstream.TotalTokens)
+		if pt > 0 || ct > 0 || tt > 0 {
+			if tt == 0 {
+				tt = pt + ct
+			}
+			return provider.Usage{
+				PromptTokens:     pt,
+				CompletionTokens: ct,
+				TotalTokens:      tt,
+			}, "upstream"
+		}
+	}
+
+	pt := max(0, estPromptTokens)
+	ct := estimateCompletionTokens(completionText)
+	return provider.Usage{
+		PromptTokens:     pt,
+		CompletionTokens: ct,
+		TotalTokens:      pt + ct,
+	}, "estimated"
+}
+
+func estimateCompletionTokens(text string) int {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return 0
+	}
+	return (len(trimmed) + 3) / 4
+}
+
+func logStreamChatRequest(
+	reqID string,
+	keyRec apikey.Record,
+	providerName, model string,
+	status int,
+	latency, ttft time.Duration,
+	usage provider.Usage,
+	usageSource string,
+	fallbackCount, skippedOpenCount int,
+	errType, errCode string,
+	piiRes pii.Result,
+) {
+	attrs := []any{
+		"request_id", reqID,
+		"stream", true,
+		"provider", providerName,
+		"model", model,
+		"status", status,
+		"latency_ms", latency.Milliseconds(),
+		"ttft_ms", ttft.Milliseconds(),
+		"prompt_tokens", usage.PromptTokens,
+		"completion_tokens", usage.CompletionTokens,
+		"fallback_count", fallbackCount,
+		"skipped_open_count", skippedOpenCount,
+	}
+	if usageSource != "" {
+		attrs = append(attrs, "usage_source", usageSource)
+	}
+	if keyRec.ID != "" {
+		attrs = append(attrs, "tenant_id", keyRec.TenantID, "key_id", keyRec.ID, "key_prefix", keyRec.KeyPrefix)
+	}
+	attrs = appendPIIAttrs(attrs, piiRes)
+	if errType != "" {
+		attrs = append(attrs, "error_type", errType, "error_code", errCode)
+	}
+	if status >= 500 || (errType == "server_error" && errCode != "") {
+		slog.Default().Error("chat completion stream failed", attrs...)
+		return
+	}
+	slog.Default().Info("chat completion stream handled", attrs...)
 }

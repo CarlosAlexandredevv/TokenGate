@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/CarlosAlexandredevv/TokenGate/internal/breaker"
@@ -31,6 +34,40 @@ type Result struct {
 	Provider         string
 	FallbackCount    int
 	SkippedOpenCount int
+}
+
+// StreamOutcome classifies the terminal state of an active stream for circuit-breaker reporting.
+type StreamOutcome int
+
+const (
+	StreamOutcomeSuccess StreamOutcome = iota
+	StreamOutcomeFailure
+	StreamOutcomeCanceled
+)
+
+// StreamResult reports an active stream whose first chunk has already been received.
+// Callers must call Finish once streaming concludes to close the upstream stream and report
+// the final outcome to the circuit breaker.
+type StreamResult struct {
+	FirstChunk       provider.StreamChunk
+	Stream           provider.Stream
+	Provider         string
+	FallbackCount    int
+	SkippedOpenCount int
+
+	finishOnce *sync.Once
+	finishFn   func(StreamOutcome)
+}
+
+// Finish closes the underlying stream and reports the outcome to the circuit breaker.
+// It is idempotent and safe to call more than once.
+func (r *StreamResult) Finish(outcome StreamOutcome) {
+	if r == nil || r.finishOnce == nil || r.finishFn == nil {
+		return
+	}
+	r.finishOnce.Do(func() {
+		r.finishFn(outcome)
+	})
 }
 
 // AttemptError wraps a failed execution while preserving routing metadata for headers and logs.
@@ -194,6 +231,203 @@ func (e *Executor) Execute(ctx context.Context, req provider.ChatRequest) (Resul
 	}
 
 	return Result{}, &AttemptError{
+		Err:              lastErr,
+		Provider:         lastProvider,
+		FallbackCount:    lastFallbackCount,
+		SkippedOpenCount: skippedOpen,
+	}
+}
+
+// ExecuteStream attempts each provider in order until one yields its first valid SSE chunk,
+// a non-retryable 4xx error occurs, or the chain is exhausted.
+// AttemptTimeout governs connection + time-to-first-chunk (TTFT); once the first chunk arrives,
+// the stream remains open until completion, upstream error, or parent ctx cancellation.
+func (e *Executor) ExecuteStream(ctx context.Context, req provider.ChatRequest) (StreamResult, error) {
+	failuresOrSkips := 0
+	skippedOpen := 0
+	attempted := false
+	lastProvider := ""
+	lastFallbackCount := 0
+	var lastErr error
+
+	for _, p := range e.providers {
+		if err := ctx.Err(); err != nil {
+			return StreamResult{}, parentAbortError(err, attempted, lastProvider, lastFallbackCount, skippedOpen, lastErr)
+		}
+
+		name := p.Name()
+		sp, ok := p.(provider.StreamProvider)
+		if !ok {
+			attempted = true
+			lastProvider = name
+			lastFallbackCount = failuresOrSkips
+			lastErr = &provider.Error{
+				StatusCode: http.StatusNotImplemented,
+				Type:       "invalid_request_error",
+				Code:       "streaming_not_supported",
+				Message:    "provider does not support streaming",
+			}
+			failuresOrSkips++
+			continue
+		}
+
+		var permit breaker.Permit
+		if e.breaker != nil {
+			allowCtx, allowCancel := context.WithTimeout(ctx, allowTimeout)
+			permit, _ = e.breaker.Allow(allowCtx, name)
+			allowCancel()
+			if err := ctx.Err(); err != nil {
+				if permit.IsProbe && !permit.FailOpen {
+					outCtx, outCancel := outcomeContext(ctx)
+					_ = e.breaker.ReleaseProbe(outCtx, name, permit.Token)
+					outCancel()
+				}
+				return StreamResult{}, parentAbortError(err, attempted, lastProvider, lastFallbackCount, skippedOpen, lastErr)
+			}
+			if !permit.Allowed {
+				skippedOpen++
+				failuresOrSkips++
+				continue
+			}
+		}
+
+		attempted = true
+		lastProvider = name
+		lastFallbackCount = failuresOrSkips
+
+		streamCtx, streamCancel := context.WithCancel(ctx)
+		var firstChunkDone atomic.Bool
+		var ttftTimedOut atomic.Bool
+		timer := time.AfterFunc(e.cfg.AttemptTimeout, func() {
+			if firstChunkDone.CompareAndSwap(false, true) {
+				ttftTimedOut.Store(true)
+				streamCancel()
+			}
+		})
+
+		stream, callErr := sp.ChatCompletionStream(streamCtx, req)
+		var firstChunk provider.StreamChunk
+		if callErr == nil {
+			firstChunk, callErr = stream.Next(streamCtx)
+			if errors.Is(callErr, io.EOF) {
+				callErr = &provider.Error{
+					StatusCode: http.StatusBadGateway,
+					Type:       "server_error",
+					Code:       "invalid_upstream_response",
+					Message:    "upstream closed stream without sending any chunks",
+				}
+			}
+		}
+
+		if firstChunkDone.CompareAndSwap(false, true) {
+			timer.Stop()
+		} else if callErr == nil && ttftTimedOut.Load() {
+			callErr = context.DeadlineExceeded
+		}
+
+		if callErr == nil {
+			activeStream := stream
+			activeName := name
+			activePermit := permit
+			return StreamResult{
+				FirstChunk:       firstChunk,
+				Stream:           activeStream,
+				Provider:         activeName,
+				FallbackCount:    lastFallbackCount,
+				SkippedOpenCount: skippedOpen,
+				finishOnce:       &sync.Once{},
+				finishFn: func(outcome StreamOutcome) {
+					_ = activeStream.Close()
+					streamCancel()
+					if e.breaker == nil || activePermit.FailOpen {
+						return
+					}
+					outCtx, outCancel := outcomeContext(ctx)
+					defer outCancel()
+					switch outcome {
+					case StreamOutcomeSuccess:
+						_ = e.breaker.RecordSuccess(outCtx, activeName, activePermit.Token)
+					case StreamOutcomeFailure:
+						_ = e.breaker.RecordFailure(outCtx, activeName, activePermit.Token)
+					case StreamOutcomeCanceled:
+						if activePermit.IsProbe {
+							_ = e.breaker.ReleaseProbe(outCtx, activeName, activePermit.Token)
+						}
+					}
+				},
+			}, nil
+		}
+
+		if stream != nil {
+			_ = stream.Close()
+		}
+		streamCancel()
+
+		if errors.Is(ctx.Err(), context.Canceled) {
+			if permit.IsProbe && e.breaker != nil && !permit.FailOpen {
+				outCtx, outCancel := outcomeContext(ctx)
+				_ = e.breaker.ReleaseProbe(outCtx, name, permit.Token)
+				outCancel()
+			}
+			return StreamResult{}, &AttemptError{
+				Err:              context.Canceled,
+				Provider:         lastProvider,
+				FallbackCount:    lastFallbackCount,
+				SkippedOpenCount: skippedOpen,
+			}
+		}
+
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if permit.IsProbe && e.breaker != nil && !permit.FailOpen {
+				outCtx, outCancel := outcomeContext(ctx)
+				_ = e.breaker.ReleaseProbe(outCtx, name, permit.Token)
+				outCancel()
+			}
+			return StreamResult{}, &AttemptError{
+				Err:              context.DeadlineExceeded,
+				Provider:         lastProvider,
+				FallbackCount:    lastFallbackCount,
+				SkippedOpenCount: skippedOpen,
+			}
+		}
+
+		if ttftTimedOut.Load() {
+			callErr = context.DeadlineExceeded
+		}
+
+		if isNonRetryable4xx(callErr) {
+			if permit.IsProbe && e.breaker != nil && !permit.FailOpen {
+				outCtx, outCancel := outcomeContext(ctx)
+				_ = e.breaker.ReleaseProbe(outCtx, name, permit.Token)
+				outCancel()
+			}
+			return StreamResult{}, &AttemptError{
+				Err:              callErr,
+				Provider:         lastProvider,
+				FallbackCount:    lastFallbackCount,
+				SkippedOpenCount: skippedOpen,
+			}
+		}
+
+		if e.breaker != nil && !permit.FailOpen {
+			outCtx, outCancel := outcomeContext(ctx)
+			_ = e.breaker.RecordFailure(outCtx, name, permit.Token)
+			outCancel()
+		}
+		lastErr = callErr
+		failuresOrSkips++
+	}
+
+	if !attempted {
+		return StreamResult{}, &AttemptError{
+			Err:              ErrAllProvidersUnavailable,
+			Provider:         "",
+			FallbackCount:    skippedOpen,
+			SkippedOpenCount: skippedOpen,
+		}
+	}
+
+	return StreamResult{}, &AttemptError{
 		Err:              lastErr,
 		Provider:         lastProvider,
 		FallbackCount:    lastFallbackCount,

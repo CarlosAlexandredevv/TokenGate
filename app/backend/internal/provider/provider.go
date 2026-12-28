@@ -11,11 +11,17 @@ type Message struct {
 	Content string `json:"content"`
 }
 
+// StreamOptions configures optional streaming behavior on chat completion requests.
+type StreamOptions struct {
+	IncludeUsage bool `json:"include_usage,omitempty"`
+}
+
 // ChatRequest represents a chat completion request payload.
 type ChatRequest struct {
-	Model    string    `json:"model"`
-	Messages []Message `json:"messages"`
-	Stream   bool      `json:"stream,omitempty"`
+	Model         string         `json:"model"`
+	Messages      []Message      `json:"messages"`
+	Stream        bool           `json:"stream,omitempty"`
+	StreamOptions *StreamOptions `json:"stream_options,omitempty"`
 }
 
 // Choice represents a single completion candidate returned by a provider.
@@ -42,10 +48,46 @@ type ChatResponse struct {
 	Usage   Usage    `json:"usage"`
 }
 
+// StreamDelta represents incremental message fields in a streaming chunk choice.
+type StreamDelta struct {
+	Role    string `json:"role,omitempty"`
+	Content string `json:"content,omitempty"`
+}
+
+// StreamChoice represents a single choice in a streaming chat completion chunk.
+type StreamChoice struct {
+	Index        int         `json:"index"`
+	Delta        StreamDelta `json:"delta"`
+	FinishReason *string     `json:"finish_reason"`
+}
+
+// StreamChunk represents one OpenAI-compatible chat.completion.chunk SSE payload.
+type StreamChunk struct {
+	ID      string         `json:"id"`
+	Object  string         `json:"object"`
+	Created int64          `json:"created"`
+	Model   string         `json:"model"`
+	Choices []StreamChoice `json:"choices"`
+	Usage   *Usage         `json:"usage,omitempty"`
+}
+
+// Stream represents an open upstream SSE stream of chat completion chunks.
+// Callers must always call Close to release underlying resources.
+type Stream interface {
+	Next(ctx context.Context) (StreamChunk, error)
+	Close() error
+}
+
 // Provider defines the contract implemented by upstream LLM adapters and mocks.
 type Provider interface {
 	Name() string
 	ChatCompletion(ctx context.Context, req ChatRequest) (ChatResponse, error)
+}
+
+// StreamProvider is an optional interface implemented by providers that support SSE streaming.
+type StreamProvider interface {
+	Provider
+	ChatCompletionStream(ctx context.Context, req ChatRequest) (Stream, error)
 }
 
 // Error represents an upstream HTTP error returned by a provider.

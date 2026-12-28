@@ -31,11 +31,11 @@
 
 ## Handoff
 
-- **Feature**: `docs/specs/008-pii-guardrail/`
-- **Phase / Slice**: Complete (Verifier findings closed by `88a0a14`; ready for push/PR when approved)
-- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007`, `008` (`S1`–`S3` + fix `88a0a14`)
+- **Feature**: `docs/specs/009-streaming-sse/`
+- **Phase / Slice**: Complete (`S1`–`S4`, all CI checks green with `-race`; ready for push/PR when approved)
+- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007`, `008`, `009`
 - **In-progress**: none
-- **Next step**: Open PR for `feat/008-pii-guardrail` when user approves push, then proceed to next Phase 2 spec (SSE streaming or async telemetry worker).
+- **Next step**: Push `feat/streaming-sse` and open PR against `main` when user approves, then proceed to the async telemetry pipeline (Redis Streams + Go worker + PostgreSQL).
 - **Blockers**: none
 - **Uncommitted files**: none
-- **Branch**: `feat/008-pii-guardrail`
+- **Branch**: `feat/streaming-sse`

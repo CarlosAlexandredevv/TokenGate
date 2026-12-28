@@ -377,7 +377,7 @@ func TestChatCompletionsValidationAndMethodErrors(t *testing.T) {
 		{name: "empty messages", body: `{"model":"m","messages":[]}`},
 		{name: "invalid role", body: `{"model":"m","messages":[{"role":"tool","content":"hi"}]}`},
 		{name: "blank content", body: `{"model":"m","messages":[{"role":"user","content":"  "}]}`},
-		{name: "stream true", body: `{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true}`},
+		{name: "stream_options without stream", body: `{"model":"m","messages":[{"role":"user","content":"hi"}],"stream_options":{"include_usage":true}}`},
 	}
 
 	for _, tc := range invalidBodies {
