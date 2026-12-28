@@ -23,3 +23,4 @@ Every feature in **TokenGate** starts with a short, verifiable specification bef
 | [006](./006-rate-limiting/spec.md) | Per-Key RPM/TPM Rate Limiting | Implemented |
 | [007](./007-atomic-budget/spec.md) | Atomic Monthly Budget Enforcement | Implemented |
 | [008](./008-pii-guardrail/spec.md) | Pre-Flight PII Guardrail | Implemented |
+| [009](./009-streaming-sse/spec.md) | Streaming SSE with Accurate Token Accounting | Implemented |

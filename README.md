@@ -110,7 +110,7 @@ TokenGate/
 ### Phase 2 - Governance & Telemetry
 - [x] RPM/TPM rate limiting & atomic monthly budget enforcement (Lua)
 - [x] Pre-flight PII guardrail (`off`, `block`, `redact`)
-- [ ] Streaming SSE with accurate token accounting
+- [x] Streaming SSE with accurate token accounting
 - [ ] Async telemetry pipeline (Redis Streams + Go worker + PostgreSQL)
 - [ ] OpenTelemetry instrumentation & k6 load benchmark
 - [ ] Concurrency & PII unit/integration tests
