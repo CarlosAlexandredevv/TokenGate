@@ -164,3 +164,33 @@ func TestPII02PIIPolicyMigration(t *testing.T) {
 		}
 	})
 }
+
+func TestTEL10TelemetryEventsMigration(t *testing.T) {
+	t.Run("TEL-10 embeds 005_create_telemetry_events.sql with idempotent PK, checks, and indexes", func(t *testing.T) {
+		files, err := loadMigrations()
+		if err != nil {
+			t.Fatalf("loadMigrations: %v", err)
+		}
+		if len(files) < 5 {
+			t.Fatalf("expected at least 5 migrations, got %d", len(files))
+		}
+		m := files[4]
+		if m.version != "005_create_telemetry_events.sql" {
+			t.Fatalf("fifth migration = %q, want 005_create_telemetry_events.sql", m.version)
+		}
+		for _, want := range []string{
+			"CREATE TABLE IF NOT EXISTS telemetry_events",
+			"event_id           TEXT PRIMARY KEY",
+			"ttft_ms            BIGINT CHECK (ttft_ms IS NULL OR ttft_ms >= 0)",
+			"cost_micro_usd     BIGINT NOT NULL DEFAULT 0 CHECK (cost_micro_usd >= 0)",
+			"CREATE INDEX IF NOT EXISTS telemetry_events_created_at_idx",
+			"CREATE INDEX IF NOT EXISTS telemetry_events_api_key_id_created_at_idx",
+			"CREATE INDEX IF NOT EXISTS telemetry_events_tenant_id_created_at_idx",
+			"CREATE INDEX IF NOT EXISTS telemetry_events_model_created_at_idx",
+		} {
+			if !strings.Contains(m.sql, want) {
+				t.Errorf("migration SQL missing %q:\n%s", want, m.sql)
+			}
+		}
+	})
+}

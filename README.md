@@ -111,7 +111,7 @@ TokenGate/
 - [x] RPM/TPM rate limiting & atomic monthly budget enforcement (Lua)
 - [x] Pre-flight PII guardrail (`off`, `block`, `redact`)
 - [x] Streaming SSE with accurate token accounting
-- [ ] Async telemetry pipeline (Redis Streams + Go worker + PostgreSQL)
+- [x] Async telemetry pipeline (Redis Streams + Go worker + PostgreSQL)
 - [ ] OpenTelemetry instrumentation & k6 load benchmark
 - [ ] Concurrency & PII unit/integration tests
 
