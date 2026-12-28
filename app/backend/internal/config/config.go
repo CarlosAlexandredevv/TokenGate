@@ -11,6 +11,7 @@ import (
 
 	"github.com/CarlosAlexandredevv/TokenGate/internal/pii"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/telemetry"
 )
 
 const (
@@ -74,6 +75,11 @@ type Config struct {
 	DefaultInputPriceMicroUSDPer1M  int64
 	DefaultOutputPriceMicroUSDPer1M int64
 	DefaultPIIPolicy                string
+	TelemetryEnabled                bool
+	TelemetryStreamKey              string
+	TelemetryStreamMaxLen           int64
+	TelemetryBufferSize             int
+	TelemetryPublishTimeout         time.Duration
 	MockTargets                     map[string]MockTargetConfig
 	Targets                         map[string]TargetConfig
 }
@@ -196,6 +202,28 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
+	telemetryEnabled, err := parseBool(lookup, "TELEMETRY_ENABLED", defaultTelemetryEnabled)
+	if err != nil {
+		return Config{}, err
+	}
+
+	telemetryStreamKey := parseStringOrDefault(lookup, "TELEMETRY_STREAM_KEY", telemetry.DefaultStreamKey)
+
+	telemetryStreamMaxLen, err := parseBoundedPositiveInt64(lookup, "TELEMETRY_STREAM_MAX_LEN", telemetry.DefaultStreamMaxLen, maxTelemetryStreamLen)
+	if err != nil {
+		return Config{}, err
+	}
+
+	telemetryBufferSize, err := parseBoundedPositiveInt(lookup, "TELEMETRY_BUFFER_SIZE", telemetry.DefaultBufferSize, maxTelemetryBufferSize)
+	if err != nil {
+		return Config{}, err
+	}
+
+	telemetryPublishTimeout, err := parseDuration(lookup, "TELEMETRY_PUBLISH_TIMEOUT", telemetry.DefaultPublishTimeout, false)
+	if err != nil {
+		return Config{}, err
+	}
+
 	targets, mockTargets, err := parseTargets(lookup, fallbackChain, mockLatency, mockErrorStatus, trimmedMockResponseText)
 	if err != nil {
 		return Config{}, err
@@ -223,6 +251,11 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		DefaultInputPriceMicroUSDPer1M:  defaultInputPriceVal,
 		DefaultOutputPriceMicroUSDPer1M: defaultOutputPriceVal,
 		DefaultPIIPolicy:                defaultPIIPolicy,
+		TelemetryEnabled:                telemetryEnabled,
+		TelemetryStreamKey:              telemetryStreamKey,
+		TelemetryStreamMaxLen:           telemetryStreamMaxLen,
+		TelemetryBufferSize:             telemetryBufferSize,
+		TelemetryPublishTimeout:         telemetryPublishTimeout,
 		MockTargets:                     mockTargets,
 		Targets:                         targets,
 	}, nil

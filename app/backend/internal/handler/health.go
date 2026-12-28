@@ -11,6 +11,7 @@ import (
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/pii"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/ratelimit"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/telemetry"
 )
 
 type muxConfig struct {
@@ -20,9 +21,10 @@ type muxConfig struct {
 	budgetEnforcer   budget.Enforcer
 	budgetDefaults   budget.Defaults
 	defaultPIIPolicy string
+	telemetry        telemetry.Emitter
 }
 
-// Option customizes NewMux behavior (used for deterministic clocks and rate limiting).
+// Option customizes NewMux behavior (used for deterministic clocks, governance, and telemetry).
 type Option func(*muxConfig)
 
 // WithClock overrides the clock used for expiry checks and key timestamps.
@@ -61,9 +63,22 @@ func WithDefaultPIIPolicy(policy string) Option {
 	}
 }
 
+// WithTelemetry attaches an asynchronous telemetry emitter to POST /v1/chat/completions.
+func WithTelemetry(emitter telemetry.Emitter) Option {
+	return func(cfg *muxConfig) {
+		if emitter != nil {
+			cfg.telemetry = emitter
+		}
+	}
+}
+
 // NewMux wires all gateway HTTP routes with fail-closed virtual API key auth.
 func NewMux(exec *fallback.Executor, keys apikey.Store, adminAPIKey string, opts ...Option) *http.ServeMux {
-	cfg := muxConfig{clock: time.Now, defaultPIIPolicy: pii.PolicyOff}
+	cfg := muxConfig{
+		clock:            time.Now,
+		defaultPIIPolicy: pii.PolicyOff,
+		telemetry:        telemetry.NoopEmitter{},
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
@@ -71,7 +86,7 @@ func NewMux(exec *fallback.Executor, keys apikey.Store, adminAPIKey string, opts
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealth)
-	mux.HandleFunc("POST /v1/chat/completions", requireAPIKey(keys, cfg.clock, handleChatCompletionsWithAllGovernance(exec, cfg.rateLimiter, cfg.defaultLimits, cfg.budgetEnforcer, cfg.budgetDefaults, cfg.defaultPIIPolicy)))
+	mux.HandleFunc("POST /v1/chat/completions", requireAPIKey(keys, cfg.clock, handleChatCompletionsWithTelemetry(exec, cfg.rateLimiter, cfg.defaultLimits, cfg.budgetEnforcer, cfg.budgetDefaults, cfg.defaultPIIPolicy, cfg.telemetry)))
 	mux.HandleFunc("POST /admin/keys", requireAdminKey(adminAPIKey, "/admin/keys", handleCreateAPIKey(keys, cfg.clock)))
 	mux.HandleFunc("GET /admin/keys", requireAdminKey(adminAPIKey, "/admin/keys", handleListAPIKeys(keys)))
 	mux.HandleFunc("POST /admin/keys/{id}/revoke", requireAdminKey(adminAPIKey, "/admin/keys/{id}/revoke", handleRevokeAPIKey(keys, cfg.clock)))

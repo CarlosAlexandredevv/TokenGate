@@ -20,6 +20,7 @@ import (
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/ratelimit"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/store"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/telemetry"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -106,6 +107,24 @@ func run() error {
 		return err
 	}
 
+	var (
+		telemetryEmitter  telemetry.Emitter = telemetry.NoopEmitter{}
+		telemetryProducer *telemetry.RedisProducer
+	)
+	if cfg.TelemetryEnabled {
+		telemetryProducer, err = telemetry.NewRedisProducer(rdb, telemetry.ProducerConfig{
+			StreamKey:      cfg.TelemetryStreamKey,
+			MaxLen:         cfg.TelemetryStreamMaxLen,
+			BufferSize:     cfg.TelemetryBufferSize,
+			PublishTimeout: cfg.TelemetryPublishTimeout,
+			Logger:         logger,
+		})
+		if err != nil {
+			return err
+		}
+		telemetryEmitter = telemetryProducer
+	}
+
 	writeTimeout := max(15*time.Second, cfg.AttemptTimeout*time.Duration(len(cfg.FallbackChain))+5*time.Second)
 
 	srv := &http.Server{
@@ -122,6 +141,7 @@ func run() error {
 				MonthlyBudgetMicroUSD: cfg.DefaultMonthlyBudgetMicroUSD,
 			}),
 			handler.WithDefaultPIIPolicy(cfg.DefaultPIIPolicy),
+			handler.WithTelemetry(telemetryEmitter),
 		),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
@@ -152,7 +172,15 @@ func run() error {
 	defer cancel()
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
+		if telemetryProducer != nil {
+			_ = telemetryProducer.Close(shutdownCtx)
+		}
 		return fmt.Errorf("graceful shutdown failed: %w", err)
+	}
+	if telemetryProducer != nil {
+		if err := telemetryProducer.Close(shutdownCtx); err != nil {
+			logger.Warn("telemetry producer drain incomplete on shutdown", "error", err)
+		}
 	}
 	logger.Info("gateway stopped cleanly")
 	return nil

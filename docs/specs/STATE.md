@@ -31,11 +31,11 @@
 
 ## Handoff
 
-- **Feature**: `docs/specs/009-streaming-sse/`
+- **Feature**: `docs/specs/010-async-telemetry-pipeline/`
 - **Phase / Slice**: Complete (`S1`–`S4`, all CI checks green with `-race`; ready for push/PR when approved)
-- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007`, `008`, `009`
+- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007`, `008`, `009`, `010`
 - **In-progress**: none
-- **Next step**: Push `feat/streaming-sse` and open PR against `main` when user approves, then proceed to the async telemetry pipeline (Redis Streams + Go worker + PostgreSQL).
+- **Next step**: Push `feat/async-telemetry-pipeline` and open PR when user approves, then proceed to OpenTelemetry instrumentation & k6 load benchmark.
 - **Blockers**: none
 - **Uncommitted files**: none
-- **Branch**: `feat/streaming-sse`
+- **Branch**: `feat/async-telemetry-pipeline`
