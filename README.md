@@ -1,6 +1,6 @@
 # TokenGate
 
-> **Status:** Active development (Phase 2 - Governance & Telemetry).
+> **Status:** Active development (Phase 2 complete — ready for Phase 3: Product & Showcase).
 
 **TokenGate** is a multi-tenant AI Gateway written in Go that sits between client applications and LLM providers (OpenAI, Anthropic, Google Gemini). It provides a single OpenAI-compatible API (`POST /v1/chat/completions`) with built-in resilience, cost governance, PII protection, and asynchronous observability.
 
@@ -113,8 +113,8 @@ TokenGate/
 - [x] Streaming SSE with accurate token accounting
 - [x] Async telemetry pipeline (Redis Streams + Go worker + PostgreSQL)
 - [x] OpenTelemetry instrumentation (traces & metrics via OTLP HTTP/gRPC and stdout)
-- [ ] k6 load benchmark
-- [ ] Concurrency & PII unit/integration tests
+- [x] k6 load benchmark
+- [x] Concurrency & PII unit/integration tests
 
 ### Phase 3 - Product & Showcase
 - [ ] Next.js observability & management dashboard
@@ -132,10 +132,13 @@ TokenGate/
 
 Target: **< 30 ms P95 gateway overhead** measured against the built-in Mock Provider with `k6`.
 
-| Metric | Target | Current |
-| --- | --- | --- |
-| Gateway overhead (P95) | `< 30 ms` | _Pending Phase 2 k6 benchmark_ |
-| Error rate (mock baseline) | `0%` | _Pending Phase 2 k6 benchmark_ |
+| Metric | Target | Measured (`k6` non-streaming) | Measured (`k6` SSE streaming) |
+| --- | --- | --- | --- |
+| Gateway overhead (P95) | `< 30 ms` | **19.90 ms** (P50: 10.07 ms, avg: 10.92 ms) | **17.66 ms** (P50: 9.33 ms, TTFB P95: 10.46 ms) |
+| Throughput (8 VUs, 15s) | — | **721.91 req/s** (10,833 reqs) | **788.28 req/s** (11,830 reqs) |
+| Error rate (mock baseline) | `0%` | **0.00%** (0 / 10,833) | **0.00%** (0 / 11,830) |
+
+> **Conditions:** Measured on Linux x86_64 (8 vCPU, Intel Xeon, Go `1.27.3`, `k6 v2.4.0`) against `cmd/benchserver` running the full `handler.NewMux` governance pipeline (virtual key auth, PII `redact`, RPM/TPM Lua rate limiter, atomic monthly budget Lua enforcer, Redis circuit breaker, fallback executor, Mock Provider at `0 ms` latency) backed by in-process `miniredis/v2`. See [`benchmarks/k6/README.md`](./benchmarks/k6/README.md) to reproduce locally or against Docker Compose Redis + PostgreSQL.
 
 ---
 
