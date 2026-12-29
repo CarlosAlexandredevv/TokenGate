@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/observability"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/pii"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/telemetry"
@@ -80,6 +81,7 @@ type Config struct {
 	TelemetryStreamMaxLen           int64
 	TelemetryBufferSize             int
 	TelemetryPublishTimeout         time.Duration
+	OTel                            observability.Config
 	MockTargets                     map[string]MockTargetConfig
 	Targets                         map[string]TargetConfig
 }
@@ -224,6 +226,11 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
+	otelCfg, err := parseOTelConfig(lookup, observability.DefaultGatewayServiceName)
+	if err != nil {
+		return Config{}, err
+	}
+
 	targets, mockTargets, err := parseTargets(lookup, fallbackChain, mockLatency, mockErrorStatus, trimmedMockResponseText)
 	if err != nil {
 		return Config{}, err
@@ -256,6 +263,7 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		TelemetryStreamMaxLen:           telemetryStreamMaxLen,
 		TelemetryBufferSize:             telemetryBufferSize,
 		TelemetryPublishTimeout:         telemetryPublishTimeout,
+		OTel:                            otelCfg,
 		MockTargets:                     mockTargets,
 		Targets:                         targets,
 	}, nil

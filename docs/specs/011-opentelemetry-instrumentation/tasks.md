@@ -1,0 +1,6 @@
+# OpenTelemetry Instrumentation — Tasks
+
+- [x] **S1 — SDK & Config**: Add official `go.opentelemetry.io/otel` modules, implement `internal/observability/{config,otel,instruments}.go`, wire `OTEL_*` parsing into `internal/config/otel.go`, `config.go`, and `telemetry.go`, and wire graceful `Setup`/`Shutdown` into `cmd/gateway` and `cmd/worker`.
+- [x] **S2 — Gateway & Circuit Breaker Instrumentation**: Add HTTP W3C tracing middleware (`internal/handler/otel.go`), auth span (`auth.go`), PII/rate-limit/budget/SSE streaming spans & metrics (`chat.go`), fallback/attempt spans & metrics (`internal/fallback/executor.go`), and circuit breaker transition/state metrics (`internal/breaker/breaker.go`).
+- [x] **S3 — Telemetry Worker Instrumentation**: Add optional `TraceParent` on `telemetry.Event` and instrument `telemetry.Worker` with consumer batch spans, W3C trace links, DB insert child spans, and worker metrics.
+- [x] **S4 — Tests, Docs & Gate**: Add unit/integration tests with in-memory span exporter & manual metric reader (including explicit privacy no-leak test), update `.env.example`, `README.md`, `docs/specs/README.md`, and `docs/specs/STATE.md`, and verify full CI gate (`gofmt`, `go vet`, `go test -race`, `go build`, `validate_spec.py`).

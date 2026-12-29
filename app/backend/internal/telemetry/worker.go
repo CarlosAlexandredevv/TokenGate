@@ -12,7 +12,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/observability"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -43,6 +48,7 @@ type WorkerConfig struct {
 	ClaimInterval time.Duration
 	WriteTimeout  time.Duration
 	Logger        *slog.Logger
+	Observability *observability.Provider
 }
 
 // WorkerStats exposes atomic counters for worker observability and testing.
@@ -68,6 +74,7 @@ type Worker struct {
 	store  Store
 	cfg    WorkerConfig
 	logger *slog.Logger
+	obs    *observability.Provider
 
 	failures map[string]int
 
@@ -127,11 +134,17 @@ func NewWorker(rdb redis.Cmdable, store Store, cfg WorkerConfig) (*Worker, error
 		logger = slog.Default()
 	}
 
+	obs := cfg.Observability
+	if obs == nil {
+		obs = observability.Noop()
+	}
+
 	return &Worker{
 		rdb:      rdb,
 		store:    store,
 		cfg:      cfg,
 		logger:   logger,
+		obs:      obs,
 		failures: make(map[string]int),
 	}, nil
 }
@@ -254,6 +267,9 @@ func (w *Worker) Run(ctx context.Context) error {
 		}
 
 		for _, st := range streams {
+			if len(st.Messages) > 0 {
+				w.obs.Instruments().RecordWorkerConsumed(ctx, "stream", int64(len(st.Messages)))
+			}
 			for _, msg := range st.Messages {
 				if len(batch) == 0 {
 					lastFlush = time.Now()
@@ -301,6 +317,9 @@ func (w *Worker) reclaimPending(ctx context.Context, batch *[]streamEntry) {
 		)
 		return
 	}
+	if len(msgs) > 0 {
+		w.obs.Instruments().RecordWorkerConsumed(ctx, "reclaim", int64(len(msgs)))
+	}
 	for _, msg := range msgs {
 		w.reclaimed.Add(1)
 		w.handleMessage(ctx, msg, batch)
@@ -321,6 +340,7 @@ func (w *Worker) handleMessage(ctx context.Context, msg redis.XMessage, batch *[
 			)
 			return
 		}
+		w.obs.Instruments().RecordWorkerDLQ(ctx, "malformed", 1)
 		if ackErr := w.rdb.XAck(ctx, w.cfg.StreamKey, w.cfg.GroupName, msg.ID).Err(); ackErr != nil {
 			w.logger.Warn("telemetry xack failed after poison dlq",
 				"stream_id", msg.ID,
@@ -375,6 +395,20 @@ func (w *Worker) flushBatch(ctx context.Context, batch []streamEntry) {
 		return
 	}
 
+	links := w.extractTraceLinks(batch)
+	batchCtx, batchSpan := w.obs.Tracer().Start(ctx, "tokengate.worker.flush_batch",
+		trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithLinks(links...),
+		trace.WithAttributes(
+			attribute.String("telemetry.stream", w.cfg.StreamKey),
+			attribute.String("telemetry.consumer_group", w.cfg.GroupName),
+			attribute.Int("telemetry.batch_size", len(batch)),
+			attribute.String("db.system", "postgresql"),
+			attribute.String("db.operation", "INSERT"),
+		),
+	)
+	defer batchSpan.End()
+
 	events := make([]Event, len(batch))
 	ids := make([]string, len(batch))
 	for i, entry := range batch {
@@ -382,13 +416,36 @@ func (w *Worker) flushBatch(ctx context.Context, batch []streamEntry) {
 		ids[i] = entry.id
 	}
 
-	writeCtx, cancel := context.WithTimeout(ctx, w.cfg.WriteTimeout)
+	flushStart := time.Now()
+	dbCtx, dbSpan := w.obs.Tracer().Start(batchCtx, "tokengate.worker.db.insert_batch",
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(
+			attribute.String("db.system", "postgresql"),
+			attribute.String("db.operation", "INSERT"),
+			attribute.Int("telemetry.batch_size", len(events)),
+		),
+	)
+	writeCtx, cancel := context.WithTimeout(dbCtx, w.cfg.WriteTimeout)
 	err := w.store.InsertBatch(writeCtx, events)
 	cancel()
+	flushDur := time.Since(flushStart)
+	if err != nil {
+		dbSpan.SetStatus(codes.Error, "db_insert_failed")
+	} else {
+		dbSpan.SetStatus(codes.Ok, "")
+	}
+	dbSpan.End()
+
+	w.obs.Instruments().RecordWorkerBatchFlush(batchCtx, int64(len(events)), flushDur, err)
 
 	if err == nil {
 		w.persisted.Add(int64(len(events)))
-		if ackErr := w.rdb.XAck(ctx, w.cfg.StreamKey, w.cfg.GroupName, ids...).Err(); ackErr != nil {
+		if ackErr := w.rdb.XAck(batchCtx, w.cfg.StreamKey, w.cfg.GroupName, ids...).Err(); ackErr != nil {
+			batchSpan.SetAttributes(
+				attribute.Int("telemetry.persisted_count", len(events)),
+				attribute.Int("telemetry.acked_count", 0),
+			)
+			batchSpan.SetStatus(codes.Error, "xack_failed")
 			w.logger.Warn("telemetry xack failed after commit",
 				"batch_size", len(ids),
 				"error", ackErr.Error(),
@@ -399,6 +456,13 @@ func (w *Worker) flushBatch(ctx context.Context, batch []streamEntry) {
 		for _, id := range ids {
 			delete(w.failures, id)
 		}
+		batchSpan.SetAttributes(
+			attribute.Int("telemetry.persisted_count", len(events)),
+			attribute.Int("telemetry.acked_count", len(ids)),
+			attribute.Int("telemetry.dlq_count", 0),
+			attribute.Int("telemetry.retry_count", 0),
+		)
+		batchSpan.SetStatus(codes.Ok, "")
 		return
 	}
 
@@ -408,15 +472,22 @@ func (w *Worker) flushBatch(ctx context.Context, batch []streamEntry) {
 		"error", err.Error(),
 	)
 
+	var (
+		retryCount int64
+		dlqCount   int64
+		ackedCount int
+	)
+
 	// Entries remain un-ACK'd in the PEL unless they have exhausted MaxRetries.
 	for _, entry := range batch {
-		attempts := w.recordFailure(ctx, entry.id)
+		attempts := w.recordFailure(batchCtx, entry.id)
 		if attempts < w.cfg.MaxRetries {
+			retryCount++
 			continue
 		}
 
 		reason := "persist_failed: " + err.Error()
-		if dlqErr := w.sendToDLQ(ctx, entry.id, entry.event.EventID, entry.rawPayload, reason, attempts); dlqErr != nil {
+		if dlqErr := w.sendToDLQ(batchCtx, entry.id, entry.event.EventID, entry.rawPayload, reason, attempts); dlqErr != nil {
 			w.logger.Error("telemetry dlq write failed",
 				"stream_id", entry.id,
 				"event_id", entry.event.EventID,
@@ -424,7 +495,8 @@ func (w *Worker) flushBatch(ctx context.Context, batch []streamEntry) {
 			)
 			continue
 		}
-		if ackErr := w.rdb.XAck(ctx, w.cfg.StreamKey, w.cfg.GroupName, entry.id).Err(); ackErr != nil {
+		dlqCount++
+		if ackErr := w.rdb.XAck(batchCtx, w.cfg.StreamKey, w.cfg.GroupName, entry.id).Err(); ackErr != nil {
 			w.logger.Warn("telemetry xack failed after dlq",
 				"stream_id", entry.id,
 				"event_id", entry.event.EventID,
@@ -432,9 +504,41 @@ func (w *Worker) flushBatch(ctx context.Context, batch []streamEntry) {
 			)
 			continue
 		}
+		ackedCount++
 		w.acked.Add(1)
 		delete(w.failures, entry.id)
 	}
+
+	w.obs.Instruments().RecordWorkerRetry(batchCtx, retryCount)
+	w.obs.Instruments().RecordWorkerDLQ(batchCtx, "persist_failed", dlqCount)
+	batchSpan.SetAttributes(
+		attribute.Int("telemetry.persisted_count", 0),
+		attribute.Int("telemetry.acked_count", ackedCount),
+		attribute.Int64("telemetry.dlq_count", dlqCount),
+		attribute.Int64("telemetry.retry_count", retryCount),
+	)
+	batchSpan.SetStatus(codes.Error, "batch_insert_failed")
+}
+
+func (w *Worker) extractTraceLinks(batch []streamEntry) []trace.Link {
+	const maxLinks = 64
+	links := make([]trace.Link, 0, min(len(batch), maxLinks))
+	prop := w.obs.Propagator()
+	for _, entry := range batch {
+		if entry.event.TraceParent == "" {
+			continue
+		}
+		carrier := propagation.MapCarrier{"traceparent": entry.event.TraceParent}
+		extracted := prop.Extract(context.Background(), carrier)
+		sc := trace.SpanContextFromContext(extracted)
+		if sc.IsValid() {
+			links = append(links, trace.Link{SpanContext: sc})
+			if len(links) >= maxLinks {
+				break
+			}
+		}
+	}
+	return links
 }
 
 func (w *Worker) recordFailure(ctx context.Context, msgID string) int {

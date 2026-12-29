@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/observability"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -39,6 +40,8 @@ type Config struct {
 	// Clock is optional. When nil, Lua scripts read Redis server TIME so multiple
 	// gateway instances share a single clock and avoid skew.
 	Clock func() time.Time
+	// Observability is optional. When nil, metrics are no-op.
+	Observability *observability.Provider
 }
 
 // Validate checks circuit breaker bounds.
@@ -291,6 +294,9 @@ func (r *RedisBreaker) Allow(ctx context.Context, provider string) (Permit, erro
 	fromState := asString(res[3])
 	if fromState != "" {
 		logTransition(provider, State(fromState), state)
+		r.cfg.Observability.Instruments().RecordCircuitBreakerTransition(ctx, provider, fromState, string(state))
+	} else {
+		r.cfg.Observability.Instruments().RecordCircuitBreakerState(ctx, provider, string(state))
 	}
 	return Permit{
 		Allowed: allowed,
@@ -317,7 +323,9 @@ func (r *RedisBreaker) RecordSuccess(ctx context.Context, provider, token string
 	}
 	if len(res) == 2 {
 		if fromState := asString(res[1]); fromState != "" {
-			logTransition(provider, State(fromState), State(asString(res[0])))
+			toState := State(asString(res[0]))
+			logTransition(provider, State(fromState), toState)
+			r.cfg.Observability.Instruments().RecordCircuitBreakerTransition(ctx, provider, fromState, string(toState))
 		}
 	}
 	return nil
@@ -343,7 +351,9 @@ func (r *RedisBreaker) RecordFailure(ctx context.Context, provider, token string
 	}
 	if len(res) == 2 {
 		if fromState := asString(res[1]); fromState != "" {
-			logTransition(provider, State(fromState), State(asString(res[0])))
+			toState := State(asString(res[0]))
+			logTransition(provider, State(fromState), toState)
+			r.cfg.Observability.Instruments().RecordCircuitBreakerTransition(ctx, provider, fromState, string(toState))
 		}
 	}
 	return nil

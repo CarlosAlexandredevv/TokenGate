@@ -17,6 +17,7 @@ import (
 	"github.com/CarlosAlexandredevv/TokenGate/internal/config"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/handler"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/observability"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/ratelimit"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/store"
@@ -44,6 +45,18 @@ func run() error {
 
 	startupCtx, startupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer startupCancel()
+
+	obs, err := observability.Setup(startupCtx, cfg.OTel)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := obs.Shutdown(ctx); err != nil {
+			logger.Warn("observability shutdown incomplete", "error", err)
+		}
+	}()
 
 	pool, err := store.Open(startupCtx, cfg.DatabaseURL)
 	if err != nil {
@@ -73,6 +86,7 @@ func run() error {
 		Cooldown:          cfg.CBCooldown,
 		HalfOpenMaxProbes: cfg.CBHalfOpenMaxProbes,
 		ProbeLease:        cfg.CBProbeLease,
+		Observability:     obs,
 	})
 	if err != nil {
 		return err
@@ -85,6 +99,7 @@ func run() error {
 
 	exec, err := fallback.New(fallback.Config{
 		AttemptTimeout: cfg.AttemptTimeout,
+		Observability:  obs,
 	}, providers, br)
 	if err != nil {
 		return err
@@ -142,6 +157,7 @@ func run() error {
 			}),
 			handler.WithDefaultPIIPolicy(cfg.DefaultPIIPolicy),
 			handler.WithTelemetry(telemetryEmitter),
+			handler.WithObservability(obs),
 		),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
