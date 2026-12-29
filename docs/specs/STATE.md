@@ -39,11 +39,11 @@
 
 ## Handoff
 
-- **Feature**: `docs/specs/011-opentelemetry-instrumentation/`
-- **Phase / Slice**: Complete (`S1`–`S4`, all local checks green with `-race`)
-- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007`, `008`, `009`, `010`, `011`
+- **Feature**: `docs/specs/012-k6-benchmark-and-concurrency-tests/`
+- **Phase / Slice**: Complete (`S1`–`S3`, Phase 2 100% complete, all local checks green with `-race` and real `k6` benchmarks recorded)
+- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007`, `008`, `009`, `010`, `011`, `012`
 - **In-progress**: none
-- **Next step**: Proceed to Spec 012 (`k6` load benchmark & concurrency stress tests).
+- **Next step**: Phase 3 — Product & Showcase (Next.js observability & management dashboard, interactive Sandbox mode).
 - **Blockers**: none
 - **Uncommitted files**: none
-- **Branch**: `feat/opentelemetry-instrumentation`
+- **Branch**: `feat/k6-benchmark-and-concurrency-tests`
