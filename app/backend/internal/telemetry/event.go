@@ -49,6 +49,7 @@ type Event struct {
 	PIIAction        string    `json:"pii_action,omitempty"`
 	PIIEntitiesCount int       `json:"pii_entities_count"`
 	PIITypes         []string  `json:"pii_types,omitempty"`
+	TraceParent      string    `json:"traceparent,omitempty"`
 }
 
 // NewEventID generates a collision-resistant identifier used for idempotent persistence.

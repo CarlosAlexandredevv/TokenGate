@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/CarlosAlexandredevv/TokenGate/internal/config"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/observability"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/store"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/telemetry"
 	"github.com/redis/go-redis/v9"
@@ -35,6 +36,18 @@ func run() error {
 
 	startupCtx, startupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer startupCancel()
+
+	obs, err := observability.Setup(startupCtx, cfg.OTel)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := obs.Shutdown(ctx); err != nil {
+			logger.Warn("observability shutdown incomplete", "error", err)
+		}
+	}()
 
 	pool, err := store.Open(startupCtx, cfg.DatabaseURL)
 	if err != nil {
@@ -74,6 +87,7 @@ func run() error {
 		ClaimInterval: cfg.ClaimInterval,
 		WriteTimeout:  cfg.WriteTimeout,
 		Logger:        logger,
+		Observability: obs,
 	})
 	if err != nil {
 		return err

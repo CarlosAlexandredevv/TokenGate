@@ -11,7 +11,11 @@ import (
 	"time"
 
 	"github.com/CarlosAlexandredevv/TokenGate/internal/breaker"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/observability"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -26,6 +30,7 @@ var ErrAllProvidersUnavailable = errors.New("all providers unavailable")
 // Config controls fallback execution behavior.
 type Config struct {
 	AttemptTimeout time.Duration
+	Observability  *observability.Provider
 }
 
 // Result reports a successful completion and its routing metadata.
@@ -92,6 +97,7 @@ type Executor struct {
 	cfg       Config
 	providers []provider.Provider
 	breaker   breaker.Breaker
+	obs       *observability.Provider
 }
 
 // New validates configuration and constructs an Executor.
@@ -104,15 +110,29 @@ func New(cfg Config, providers []provider.Provider, br breaker.Breaker) (*Execut
 	}
 	copied := make([]provider.Provider, len(providers))
 	copy(copied, providers)
+	obs := cfg.Observability
+	if obs == nil {
+		obs = observability.Noop()
+	}
 	return &Executor{
 		cfg:       cfg,
 		providers: copied,
 		breaker:   br,
+		obs:       obs,
 	}, nil
 }
 
 // Execute attempts each provider in order until one succeeds, a non-retryable error occurs, or the chain is exhausted.
 func (e *Executor) Execute(ctx context.Context, req provider.ChatRequest) (Result, error) {
+	execCtx, execSpan := e.obs.Tracer().Start(ctx, "tokengate.fallback.execute",
+		trace.WithAttributes(
+			attribute.String("llm.model", req.Model),
+			attribute.Bool("llm.streaming", false),
+			attribute.Int("fallback.chain_size", len(e.providers)),
+		),
+	)
+	defer execSpan.End()
+
 	failuresOrSkips := 0
 	skippedOpen := 0
 	attempted := false
@@ -120,28 +140,58 @@ func (e *Executor) Execute(ctx context.Context, req provider.ChatRequest) (Resul
 	lastFallbackCount := 0
 	var lastErr error
 
-	for _, p := range e.providers {
-		if err := ctx.Err(); err != nil {
+	for idx, p := range e.providers {
+		if err := execCtx.Err(); err != nil {
+			execSpan.SetAttributes(
+				attribute.Int("fallback.count", lastFallbackCount),
+				attribute.Int("fallback.skipped_open_count", skippedOpen),
+			)
+			execSpan.SetStatus(codes.Error, err.Error())
 			return Result{}, parentAbortError(err, attempted, lastProvider, lastFallbackCount, skippedOpen, lastErr)
 		}
 
 		name := p.Name()
+		attemptSpanCtx, attemptSpan := e.obs.Tracer().Start(execCtx, "tokengate.provider.attempt",
+			trace.WithSpanKind(trace.SpanKindClient),
+			trace.WithAttributes(
+				attribute.Int("attempt.index", idx+1),
+				attribute.String("provider.name", name),
+				attribute.String("llm.model", req.Model),
+				attribute.Bool("llm.streaming", false),
+			),
+		)
+
 		var permit breaker.Permit
 		if e.breaker != nil {
-			allowCtx, allowCancel := context.WithTimeout(ctx, allowTimeout)
+			allowCtx, allowCancel := context.WithTimeout(attemptSpanCtx, allowTimeout)
 			permit, _ = e.breaker.Allow(allowCtx, name)
 			allowCancel()
-			if err := ctx.Err(); err != nil {
+			attemptSpan.SetAttributes(
+				attribute.String("circuit_breaker.state", string(permit.State)),
+				attribute.Bool("circuit_breaker.allowed", permit.Allowed),
+				attribute.Bool("circuit_breaker.is_probe", permit.IsProbe),
+				attribute.Bool("circuit_breaker.fail_open", permit.FailOpen),
+			)
+			if err := execCtx.Err(); err != nil {
 				if permit.IsProbe && !permit.FailOpen {
-					outCtx, outCancel := outcomeContext(ctx)
+					outCtx, outCancel := outcomeContext(execCtx)
 					_ = e.breaker.ReleaseProbe(outCtx, name, permit.Token)
 					outCancel()
 				}
+				attemptSpan.SetStatus(codes.Error, err.Error())
+				attemptSpan.End()
+				execSpan.SetStatus(codes.Error, err.Error())
 				return Result{}, parentAbortError(err, attempted, lastProvider, lastFallbackCount, skippedOpen, lastErr)
 			}
 			if !permit.Allowed {
 				skippedOpen++
 				failuresOrSkips++
+				attemptSpan.SetAttributes(attribute.String("fallback.reason", "circuit_open"))
+				attemptSpan.SetStatus(codes.Error, "circuit_open")
+				attemptSpan.End()
+				if idx+1 < len(e.providers) {
+					e.obs.Instruments().RecordFallback(execCtx, name, e.providers[idx+1].Name(), "circuit_open")
+				}
 				continue
 			}
 		}
@@ -152,16 +202,29 @@ func (e *Executor) Execute(ctx context.Context, req provider.ChatRequest) (Resul
 		lastProvider = name
 		lastFallbackCount = failuresOrSkips
 
-		attemptCtx, cancel := context.WithTimeout(ctx, e.cfg.AttemptTimeout)
+		attemptStart := time.Now()
+		attemptCtx, cancel := context.WithTimeout(attemptSpanCtx, e.cfg.AttemptTimeout)
 		resp, callErr := p.ChatCompletion(attemptCtx, req)
 		cancel()
+		attemptDur := time.Since(attemptStart)
+		attemptSpan.SetAttributes(attribute.Int64("upstream.duration_ms", attemptDur.Milliseconds()))
 
 		if callErr == nil {
 			if e.breaker != nil && !permit.FailOpen {
-				outCtx, outCancel := outcomeContext(ctx)
+				outCtx, outCancel := outcomeContext(execCtx)
 				_ = e.breaker.RecordSuccess(outCtx, name, permit.Token)
 				outCancel()
 			}
+			e.obs.Instruments().RecordUpstreamAttempt(attemptSpanCtx, name, req.Model, false, "success", attemptDur)
+			attemptSpan.SetStatus(codes.Ok, "")
+			attemptSpan.End()
+
+			execSpan.SetAttributes(
+				attribute.String("provider.selected", name),
+				attribute.Int("fallback.count", lastFallbackCount),
+				attribute.Int("fallback.skipped_open_count", skippedOpen),
+			)
+			execSpan.SetStatus(codes.Ok, "")
 			return Result{
 				Response:         resp,
 				Provider:         name,
@@ -170,12 +233,17 @@ func (e *Executor) Execute(ctx context.Context, req provider.ChatRequest) (Resul
 			}, nil
 		}
 
-		if errors.Is(ctx.Err(), context.Canceled) {
+		if errors.Is(execCtx.Err(), context.Canceled) {
 			if permit.IsProbe && e.breaker != nil && !permit.FailOpen {
-				outCtx, outCancel := outcomeContext(ctx)
+				outCtx, outCancel := outcomeContext(execCtx)
 				_ = e.breaker.ReleaseProbe(outCtx, name, permit.Token)
 				outCancel()
 			}
+			e.obs.Instruments().RecordUpstreamAttempt(attemptSpanCtx, name, req.Model, false, "canceled", attemptDur)
+			attemptSpan.SetAttributes(attribute.String("fallback.reason", "canceled"))
+			attemptSpan.SetStatus(codes.Error, "canceled")
+			attemptSpan.End()
+			execSpan.SetStatus(codes.Error, "canceled")
 			return Result{}, &AttemptError{
 				Err:              context.Canceled,
 				Provider:         lastProvider,
@@ -184,12 +252,17 @@ func (e *Executor) Execute(ctx context.Context, req provider.ChatRequest) (Resul
 			}
 		}
 
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
 			if permit.IsProbe && e.breaker != nil && !permit.FailOpen {
-				outCtx, outCancel := outcomeContext(ctx)
+				outCtx, outCancel := outcomeContext(execCtx)
 				_ = e.breaker.ReleaseProbe(outCtx, name, permit.Token)
 				outCancel()
 			}
+			e.obs.Instruments().RecordUpstreamAttempt(attemptSpanCtx, name, req.Model, false, "timeout", attemptDur)
+			attemptSpan.SetAttributes(attribute.String("fallback.reason", "timeout"))
+			attemptSpan.SetStatus(codes.Error, "timeout")
+			attemptSpan.End()
+			execSpan.SetStatus(codes.Error, "timeout")
 			return Result{}, &AttemptError{
 				Err:              context.DeadlineExceeded,
 				Provider:         lastProvider,
@@ -198,12 +271,28 @@ func (e *Executor) Execute(ctx context.Context, req provider.ChatRequest) (Resul
 			}
 		}
 
+		reason := classifyFailureReason(callErr)
+		upstreamOutcome := "error"
+		if reason == "timeout" {
+			upstreamOutcome = "timeout"
+		}
+		e.obs.Instruments().RecordUpstreamAttempt(attemptSpanCtx, name, req.Model, false, upstreamOutcome, attemptDur)
+		attemptSpan.SetAttributes(attribute.String("fallback.reason", reason))
+		attemptSpan.SetStatus(codes.Error, reason)
+
 		if isNonRetryable4xx(callErr) {
 			if permit.IsProbe && e.breaker != nil && !permit.FailOpen {
-				outCtx, outCancel := outcomeContext(ctx)
+				outCtx, outCancel := outcomeContext(execCtx)
 				_ = e.breaker.ReleaseProbe(outCtx, name, permit.Token)
 				outCancel()
 			}
+			attemptSpan.End()
+			execSpan.SetAttributes(
+				attribute.String("provider.selected", lastProvider),
+				attribute.Int("fallback.count", lastFallbackCount),
+				attribute.Int("fallback.skipped_open_count", skippedOpen),
+			)
+			execSpan.SetStatus(codes.Error, reason)
 			return Result{}, &AttemptError{
 				Err:              callErr,
 				Provider:         lastProvider,
@@ -212,16 +301,25 @@ func (e *Executor) Execute(ctx context.Context, req provider.ChatRequest) (Resul
 			}
 		}
 
+		attemptSpan.End()
 		if e.breaker != nil && !permit.FailOpen {
-			outCtx, outCancel := outcomeContext(ctx)
+			outCtx, outCancel := outcomeContext(execCtx)
 			_ = e.breaker.RecordFailure(outCtx, name, permit.Token)
 			outCancel()
+		}
+		if idx+1 < len(e.providers) {
+			e.obs.Instruments().RecordFallback(execCtx, name, e.providers[idx+1].Name(), reason)
 		}
 		lastErr = callErr
 		failuresOrSkips++
 	}
 
 	if !attempted {
+		execSpan.SetAttributes(
+			attribute.Int("fallback.count", skippedOpen),
+			attribute.Int("fallback.skipped_open_count", skippedOpen),
+		)
+		execSpan.SetStatus(codes.Error, ErrAllProvidersUnavailable.Error())
 		return Result{}, &AttemptError{
 			Err:              ErrAllProvidersUnavailable,
 			Provider:         "",
@@ -230,6 +328,12 @@ func (e *Executor) Execute(ctx context.Context, req provider.ChatRequest) (Resul
 		}
 	}
 
+	execSpan.SetAttributes(
+		attribute.String("provider.selected", lastProvider),
+		attribute.Int("fallback.count", lastFallbackCount),
+		attribute.Int("fallback.skipped_open_count", skippedOpen),
+	)
+	execSpan.SetStatus(codes.Error, classifyFailureReason(lastErr))
 	return Result{}, &AttemptError{
 		Err:              lastErr,
 		Provider:         lastProvider,
@@ -243,6 +347,15 @@ func (e *Executor) Execute(ctx context.Context, req provider.ChatRequest) (Resul
 // AttemptTimeout governs connection + time-to-first-chunk (TTFT); once the first chunk arrives,
 // the stream remains open until completion, upstream error, or parent ctx cancellation.
 func (e *Executor) ExecuteStream(ctx context.Context, req provider.ChatRequest) (StreamResult, error) {
+	execCtx, execSpan := e.obs.Tracer().Start(ctx, "tokengate.fallback.execute",
+		trace.WithAttributes(
+			attribute.String("llm.model", req.Model),
+			attribute.Bool("llm.streaming", true),
+			attribute.Int("fallback.chain_size", len(e.providers)),
+		),
+	)
+	defer execSpan.End()
+
 	failuresOrSkips := 0
 	skippedOpen := 0
 	attempted := false
@@ -250,12 +363,23 @@ func (e *Executor) ExecuteStream(ctx context.Context, req provider.ChatRequest) 
 	lastFallbackCount := 0
 	var lastErr error
 
-	for _, p := range e.providers {
-		if err := ctx.Err(); err != nil {
+	for idx, p := range e.providers {
+		if err := execCtx.Err(); err != nil {
+			execSpan.SetStatus(codes.Error, err.Error())
 			return StreamResult{}, parentAbortError(err, attempted, lastProvider, lastFallbackCount, skippedOpen, lastErr)
 		}
 
 		name := p.Name()
+		attemptSpanCtx, attemptSpan := e.obs.Tracer().Start(execCtx, "tokengate.provider.attempt",
+			trace.WithSpanKind(trace.SpanKindClient),
+			trace.WithAttributes(
+				attribute.Int("attempt.index", idx+1),
+				attribute.String("provider.name", name),
+				attribute.String("llm.model", req.Model),
+				attribute.Bool("llm.streaming", true),
+			),
+		)
+
 		sp, ok := p.(provider.StreamProvider)
 		if !ok {
 			attempted = true
@@ -267,26 +391,47 @@ func (e *Executor) ExecuteStream(ctx context.Context, req provider.ChatRequest) 
 				Code:       "streaming_not_supported",
 				Message:    "provider does not support streaming",
 			}
+			attemptSpan.SetAttributes(attribute.String("fallback.reason", "unsupported"))
+			attemptSpan.SetStatus(codes.Error, "streaming_not_supported")
+			attemptSpan.End()
+			if idx+1 < len(e.providers) {
+				e.obs.Instruments().RecordFallback(execCtx, name, e.providers[idx+1].Name(), "unsupported")
+			}
 			failuresOrSkips++
 			continue
 		}
 
 		var permit breaker.Permit
 		if e.breaker != nil {
-			allowCtx, allowCancel := context.WithTimeout(ctx, allowTimeout)
+			allowCtx, allowCancel := context.WithTimeout(attemptSpanCtx, allowTimeout)
 			permit, _ = e.breaker.Allow(allowCtx, name)
 			allowCancel()
-			if err := ctx.Err(); err != nil {
+			attemptSpan.SetAttributes(
+				attribute.String("circuit_breaker.state", string(permit.State)),
+				attribute.Bool("circuit_breaker.allowed", permit.Allowed),
+				attribute.Bool("circuit_breaker.is_probe", permit.IsProbe),
+				attribute.Bool("circuit_breaker.fail_open", permit.FailOpen),
+			)
+			if err := execCtx.Err(); err != nil {
 				if permit.IsProbe && !permit.FailOpen {
-					outCtx, outCancel := outcomeContext(ctx)
+					outCtx, outCancel := outcomeContext(execCtx)
 					_ = e.breaker.ReleaseProbe(outCtx, name, permit.Token)
 					outCancel()
 				}
+				attemptSpan.SetStatus(codes.Error, err.Error())
+				attemptSpan.End()
+				execSpan.SetStatus(codes.Error, err.Error())
 				return StreamResult{}, parentAbortError(err, attempted, lastProvider, lastFallbackCount, skippedOpen, lastErr)
 			}
 			if !permit.Allowed {
 				skippedOpen++
 				failuresOrSkips++
+				attemptSpan.SetAttributes(attribute.String("fallback.reason", "circuit_open"))
+				attemptSpan.SetStatus(codes.Error, "circuit_open")
+				attemptSpan.End()
+				if idx+1 < len(e.providers) {
+					e.obs.Instruments().RecordFallback(execCtx, name, e.providers[idx+1].Name(), "circuit_open")
+				}
 				continue
 			}
 		}
@@ -295,7 +440,8 @@ func (e *Executor) ExecuteStream(ctx context.Context, req provider.ChatRequest) 
 		lastProvider = name
 		lastFallbackCount = failuresOrSkips
 
-		streamCtx, streamCancel := context.WithCancel(ctx)
+		attemptStart := time.Now()
+		streamCtx, streamCancel := context.WithCancel(attemptSpanCtx)
 		var firstChunkDone atomic.Bool
 		var ttftTimedOut atomic.Bool
 		timer := time.AfterFunc(e.cfg.AttemptTimeout, func() {
@@ -325,7 +471,20 @@ func (e *Executor) ExecuteStream(ctx context.Context, req provider.ChatRequest) 
 			callErr = context.DeadlineExceeded
 		}
 
+		attemptDur := time.Since(attemptStart)
+		attemptSpan.SetAttributes(attribute.Int64("upstream.duration_ms", attemptDur.Milliseconds()))
+
 		if callErr == nil {
+			e.obs.Instruments().RecordUpstreamAttempt(attemptSpanCtx, name, req.Model, true, "success", attemptDur)
+			attemptSpan.SetStatus(codes.Ok, "")
+			attemptSpan.End()
+			execSpan.SetAttributes(
+				attribute.String("provider.selected", name),
+				attribute.Int("fallback.count", lastFallbackCount),
+				attribute.Int("fallback.skipped_open_count", skippedOpen),
+			)
+			execSpan.SetStatus(codes.Ok, "")
+
 			activeStream := stream
 			activeName := name
 			activePermit := permit
@@ -363,12 +522,17 @@ func (e *Executor) ExecuteStream(ctx context.Context, req provider.ChatRequest) 
 		}
 		streamCancel()
 
-		if errors.Is(ctx.Err(), context.Canceled) {
+		if errors.Is(execCtx.Err(), context.Canceled) {
 			if permit.IsProbe && e.breaker != nil && !permit.FailOpen {
-				outCtx, outCancel := outcomeContext(ctx)
+				outCtx, outCancel := outcomeContext(execCtx)
 				_ = e.breaker.ReleaseProbe(outCtx, name, permit.Token)
 				outCancel()
 			}
+			e.obs.Instruments().RecordUpstreamAttempt(attemptSpanCtx, name, req.Model, true, "canceled", attemptDur)
+			attemptSpan.SetAttributes(attribute.String("fallback.reason", "canceled"))
+			attemptSpan.SetStatus(codes.Error, "canceled")
+			attemptSpan.End()
+			execSpan.SetStatus(codes.Error, "canceled")
 			return StreamResult{}, &AttemptError{
 				Err:              context.Canceled,
 				Provider:         lastProvider,
@@ -377,12 +541,17 @@ func (e *Executor) ExecuteStream(ctx context.Context, req provider.ChatRequest) 
 			}
 		}
 
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
 			if permit.IsProbe && e.breaker != nil && !permit.FailOpen {
-				outCtx, outCancel := outcomeContext(ctx)
+				outCtx, outCancel := outcomeContext(execCtx)
 				_ = e.breaker.ReleaseProbe(outCtx, name, permit.Token)
 				outCancel()
 			}
+			e.obs.Instruments().RecordUpstreamAttempt(attemptSpanCtx, name, req.Model, true, "timeout", attemptDur)
+			attemptSpan.SetAttributes(attribute.String("fallback.reason", "timeout"))
+			attemptSpan.SetStatus(codes.Error, "timeout")
+			attemptSpan.End()
+			execSpan.SetStatus(codes.Error, "timeout")
 			return StreamResult{}, &AttemptError{
 				Err:              context.DeadlineExceeded,
 				Provider:         lastProvider,
@@ -395,12 +564,23 @@ func (e *Executor) ExecuteStream(ctx context.Context, req provider.ChatRequest) 
 			callErr = context.DeadlineExceeded
 		}
 
+		reason := classifyFailureReason(callErr)
+		upstreamOutcome := "error"
+		if reason == "timeout" {
+			upstreamOutcome = "timeout"
+		}
+		e.obs.Instruments().RecordUpstreamAttempt(attemptSpanCtx, name, req.Model, true, upstreamOutcome, attemptDur)
+		attemptSpan.SetAttributes(attribute.String("fallback.reason", reason))
+		attemptSpan.SetStatus(codes.Error, reason)
+
 		if isNonRetryable4xx(callErr) {
 			if permit.IsProbe && e.breaker != nil && !permit.FailOpen {
-				outCtx, outCancel := outcomeContext(ctx)
+				outCtx, outCancel := outcomeContext(execCtx)
 				_ = e.breaker.ReleaseProbe(outCtx, name, permit.Token)
 				outCancel()
 			}
+			attemptSpan.End()
+			execSpan.SetStatus(codes.Error, reason)
 			return StreamResult{}, &AttemptError{
 				Err:              callErr,
 				Provider:         lastProvider,
@@ -409,16 +589,25 @@ func (e *Executor) ExecuteStream(ctx context.Context, req provider.ChatRequest) 
 			}
 		}
 
+		attemptSpan.End()
 		if e.breaker != nil && !permit.FailOpen {
-			outCtx, outCancel := outcomeContext(ctx)
+			outCtx, outCancel := outcomeContext(execCtx)
 			_ = e.breaker.RecordFailure(outCtx, name, permit.Token)
 			outCancel()
+		}
+		if idx+1 < len(e.providers) {
+			e.obs.Instruments().RecordFallback(execCtx, name, e.providers[idx+1].Name(), reason)
 		}
 		lastErr = callErr
 		failuresOrSkips++
 	}
 
 	if !attempted {
+		execSpan.SetAttributes(
+			attribute.Int("fallback.count", skippedOpen),
+			attribute.Int("fallback.skipped_open_count", skippedOpen),
+		)
+		execSpan.SetStatus(codes.Error, ErrAllProvidersUnavailable.Error())
 		return StreamResult{}, &AttemptError{
 			Err:              ErrAllProvidersUnavailable,
 			Provider:         "",
@@ -427,12 +616,37 @@ func (e *Executor) ExecuteStream(ctx context.Context, req provider.ChatRequest) 
 		}
 	}
 
+	execSpan.SetStatus(codes.Error, classifyFailureReason(lastErr))
 	return StreamResult{}, &AttemptError{
 		Err:              lastErr,
 		Provider:         lastProvider,
 		FallbackCount:    lastFallbackCount,
 		SkippedOpenCount: skippedOpen,
 	}
+}
+
+func classifyFailureReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "canceled"
+	}
+	var provErr *provider.Error
+	if errors.As(err, &provErr) {
+		switch {
+		case provErr.StatusCode == http.StatusTooManyRequests:
+			return "rate_limit"
+		case provErr.StatusCode >= 500:
+			return "upstream_5xx"
+		case provErr.StatusCode >= 400 && provErr.StatusCode < 500:
+			return "client_4xx"
+		}
+	}
+	return "upstream_error"
 }
 
 func isNonRetryable4xx(err error) bool {

@@ -25,3 +25,4 @@ Every feature in **TokenGate** starts with a short, verifiable specification bef
 | [008](./008-pii-guardrail/spec.md) | Pre-Flight PII Guardrail | Implemented |
 | [009](./009-streaming-sse/spec.md) | Streaming SSE with Accurate Token Accounting | Implemented |
 | [010](./010-async-telemetry-pipeline/spec.md) | Async Telemetry Pipeline (Redis Streams + Go Worker + PostgreSQL) | Implemented |
+| [011](./011-opentelemetry-instrumentation/spec.md) | OpenTelemetry Instrumentation (Traces & Metrics) | Implemented |

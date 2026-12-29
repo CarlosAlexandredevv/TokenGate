@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/observability"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/telemetry"
 )
 
@@ -39,6 +40,7 @@ type WorkerConfig struct {
 	ClaimMinIdle  time.Duration
 	ClaimInterval time.Duration
 	WriteTimeout  time.Duration
+	OTel          observability.Config
 }
 
 // LoadWorker reads and validates worker configuration from process env vars.
@@ -114,6 +116,11 @@ func LoadWorkerFrom(lookup func(string) (string, bool)) (WorkerConfig, error) {
 		return WorkerConfig{}, err
 	}
 
+	otelCfg, err := parseOTelConfig(lookup, observability.DefaultWorkerServiceName)
+	if err != nil {
+		return WorkerConfig{}, err
+	}
+
 	return WorkerConfig{
 		LogLevel:        logLevel,
 		ShutdownTimeout: shutdownTimeout,
@@ -131,6 +138,7 @@ func LoadWorkerFrom(lookup func(string) (string, bool)) (WorkerConfig, error) {
 		ClaimMinIdle:    claimMinIdle,
 		ClaimInterval:   claimInterval,
 		WriteTimeout:    writeTimeout,
+		OTel:            otelCfg,
 	}, nil
 }
 

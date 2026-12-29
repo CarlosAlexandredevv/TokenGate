@@ -9,6 +9,7 @@ import (
 	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/budget"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/observability"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/pii"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/ratelimit"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/telemetry"
@@ -22,6 +23,7 @@ type muxConfig struct {
 	budgetDefaults   budget.Defaults
 	defaultPIIPolicy string
 	telemetry        telemetry.Emitter
+	obs              *observability.Provider
 }
 
 // Option customizes NewMux behavior (used for deterministic clocks, governance, and telemetry).
@@ -72,12 +74,22 @@ func WithTelemetry(emitter telemetry.Emitter) Option {
 	}
 }
 
+// WithObservability attaches an OpenTelemetry provider for traces and metrics.
+func WithObservability(obs *observability.Provider) Option {
+	return func(cfg *muxConfig) {
+		if obs != nil {
+			cfg.obs = obs
+		}
+	}
+}
+
 // NewMux wires all gateway HTTP routes with fail-closed virtual API key auth.
 func NewMux(exec *fallback.Executor, keys apikey.Store, adminAPIKey string, opts ...Option) *http.ServeMux {
 	cfg := muxConfig{
 		clock:            time.Now,
 		defaultPIIPolicy: pii.PolicyOff,
 		telemetry:        telemetry.NoopEmitter{},
+		obs:              observability.Noop(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -86,7 +98,7 @@ func NewMux(exec *fallback.Executor, keys apikey.Store, adminAPIKey string, opts
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealth)
-	mux.HandleFunc("POST /v1/chat/completions", requireAPIKey(keys, cfg.clock, handleChatCompletionsWithTelemetry(exec, cfg.rateLimiter, cfg.defaultLimits, cfg.budgetEnforcer, cfg.budgetDefaults, cfg.defaultPIIPolicy, cfg.telemetry)))
+	mux.HandleFunc("POST /v1/chat/completions", withHTTPTracing(cfg.obs, "/v1/chat/completions", requireAPIKeyWithObs(cfg.obs, keys, cfg.clock, handleChatCompletionsWithObs(exec, cfg.rateLimiter, cfg.defaultLimits, cfg.budgetEnforcer, cfg.budgetDefaults, cfg.defaultPIIPolicy, cfg.telemetry, cfg.obs))))
 	mux.HandleFunc("POST /admin/keys", requireAdminKey(adminAPIKey, "/admin/keys", handleCreateAPIKey(keys, cfg.clock)))
 	mux.HandleFunc("GET /admin/keys", requireAdminKey(adminAPIKey, "/admin/keys", handleListAPIKeys(keys)))
 	mux.HandleFunc("POST /admin/keys/{id}/revoke", requireAdminKey(adminAPIKey, "/admin/keys/{id}/revoke", handleRevokeAPIKey(keys, cfg.clock)))

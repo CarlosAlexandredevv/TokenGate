@@ -112,7 +112,8 @@ TokenGate/
 - [x] Pre-flight PII guardrail (`off`, `block`, `redact`)
 - [x] Streaming SSE with accurate token accounting
 - [x] Async telemetry pipeline (Redis Streams + Go worker + PostgreSQL)
-- [ ] OpenTelemetry instrumentation & k6 load benchmark
+- [x] OpenTelemetry instrumentation (traces & metrics via OTLP HTTP/gRPC and stdout)
+- [ ] k6 load benchmark
 - [ ] Concurrency & PII unit/integration tests
 
 ### Phase 3 - Product & Showcase

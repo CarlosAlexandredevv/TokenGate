@@ -16,10 +16,14 @@ import (
 	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/budget"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/fallback"
+	"github.com/CarlosAlexandredevv/TokenGate/internal/observability"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/pii"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/provider"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/ratelimit"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/telemetry"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 const (
@@ -54,8 +58,15 @@ func handleChatCompletionsWithAllGovernance(exec *fallback.Executor, limiter rat
 }
 
 func handleChatCompletionsWithTelemetry(exec *fallback.Executor, limiter ratelimit.Limiter, defaults ratelimit.Limits, enforcer budget.Enforcer, budgetDefaults budget.Defaults, defaultPIIPolicy string, emitter telemetry.Emitter) http.HandlerFunc {
+	return handleChatCompletionsWithObs(exec, limiter, defaults, enforcer, budgetDefaults, defaultPIIPolicy, emitter, observability.Noop())
+}
+
+func handleChatCompletionsWithObs(exec *fallback.Executor, limiter ratelimit.Limiter, defaults ratelimit.Limits, enforcer budget.Enforcer, budgetDefaults budget.Defaults, defaultPIIPolicy string, emitter telemetry.Emitter, obs *observability.Provider) http.HandlerFunc {
 	if emitter == nil {
 		emitter = telemetry.NoopEmitter{}
+	}
+	if obs == nil {
+		obs = observability.Noop()
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -69,7 +80,7 @@ func handleChatCompletionsWithTelemetry(exec *fallback.Executor, limiter ratelim
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "missing api key context")
 			logAuthRejection(reqID, http.StatusUnauthorized, "authentication_error", "invalid_api_key", apikey.Record{})
-			emitTelemetry(emitter, reqID, apikey.Record{}, "", "", false, http.StatusUnauthorized, telemetry.OutcomeAuthRejected, "authentication_error", "invalid_api_key", provider.Usage{}, "", 0, time.Since(start), nil, 0, 0, pii.Result{})
+			emitTelemetryWithObs(r.Context(), obs, emitter, reqID, apikey.Record{}, "", "", false, http.StatusUnauthorized, telemetry.OutcomeAuthRejected, "authentication_error", "invalid_api_key", provider.Usage{}, "", 0, time.Since(start), nil, 0, 0, pii.Result{})
 			return
 		}
 
@@ -80,13 +91,13 @@ func handleChatCompletionsWithTelemetry(exec *fallback.Executor, limiter ratelim
 				lat := time.Since(start)
 				writeError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "request body exceeds 1 MiB limit")
 				logChatRequest(reqID, keyRec, "", "", http.StatusRequestEntityTooLarge, lat, provider.Usage{}, 0, 0, "invalid_request_error", "request_too_large")
-				emitTelemetry(emitter, reqID, keyRec, "", "", false, http.StatusRequestEntityTooLarge, telemetry.OutcomeInvalidRequest, "invalid_request_error", "request_too_large", provider.Usage{}, "", 0, lat, nil, 0, 0, pii.Result{})
+				emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, "", "", false, http.StatusRequestEntityTooLarge, telemetry.OutcomeInvalidRequest, "invalid_request_error", "request_too_large", provider.Usage{}, "", 0, lat, nil, 0, 0, pii.Result{})
 				return
 			}
 			lat := time.Since(start)
 			writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_json", err.Error())
 			logChatRequest(reqID, keyRec, "", "", http.StatusBadRequest, lat, provider.Usage{}, 0, 0, "invalid_request_error", "invalid_json")
-			emitTelemetry(emitter, reqID, keyRec, "", "", false, http.StatusBadRequest, telemetry.OutcomeInvalidRequest, "invalid_request_error", "invalid_json", provider.Usage{}, "", 0, lat, nil, 0, 0, pii.Result{})
+			emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, "", "", false, http.StatusBadRequest, telemetry.OutcomeInvalidRequest, "invalid_request_error", "invalid_json", provider.Usage{}, "", 0, lat, nil, 0, 0, pii.Result{})
 			return
 		}
 
@@ -94,7 +105,7 @@ func handleChatCompletionsWithTelemetry(exec *fallback.Executor, limiter ratelim
 			lat := time.Since(start)
 			writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())
 			logChatRequest(reqID, keyRec, "", req.Model, http.StatusBadRequest, lat, provider.Usage{}, 0, 0, "invalid_request_error", "invalid_request")
-			emitTelemetry(emitter, reqID, keyRec, "", req.Model, req.Stream, http.StatusBadRequest, telemetry.OutcomeInvalidRequest, "invalid_request_error", "invalid_request", provider.Usage{}, "", 0, lat, nil, 0, 0, pii.Result{})
+			emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, "", req.Model, req.Stream, http.StatusBadRequest, telemetry.OutcomeInvalidRequest, "invalid_request_error", "invalid_request", provider.Usage{}, "", 0, lat, nil, 0, 0, pii.Result{})
 			return
 		}
 
@@ -102,18 +113,33 @@ func handleChatCompletionsWithTelemetry(exec *fallback.Executor, limiter ratelim
 			lat := time.Since(start)
 			writeError(w, http.StatusForbidden, "permission_error", "model_not_allowed", "api key is not permitted to use the requested model")
 			logChatRequest(reqID, keyRec, "", req.Model, http.StatusForbidden, lat, provider.Usage{}, 0, 0, "permission_error", "model_not_allowed")
-			emitTelemetry(emitter, reqID, keyRec, "", req.Model, req.Stream, http.StatusForbidden, telemetry.OutcomeAuthRejected, "permission_error", "model_not_allowed", provider.Usage{}, "", 0, lat, nil, 0, 0, pii.Result{})
+			emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, "", req.Model, req.Stream, http.StatusForbidden, telemetry.OutcomeAuthRejected, "permission_error", "model_not_allowed", provider.Usage{}, "", 0, lat, nil, 0, 0, pii.Result{})
 			return
 		}
 
-		piiRes := pii.Evaluate(req.Messages, pii.EffectivePolicy(keyRec.PIIPolicy, defaultPIIPolicy))
+		effectivePIIPolicy := pii.EffectivePolicy(keyRec.PIIPolicy, defaultPIIPolicy)
+		_, piiSpan := obs.Tracer().Start(r.Context(), "tokengate.pii")
+		piiRes := pii.Evaluate(req.Messages, effectivePIIPolicy)
+		piiSpan.SetAttributes(
+			attribute.String("pii.policy", effectivePIIPolicy),
+			attribute.String("pii.action", piiRes.Action),
+			attribute.Int("pii.detection_count", piiRes.Count),
+		)
+		if len(piiRes.Types) > 0 {
+			piiSpan.SetAttributes(attribute.StringSlice("pii.types", piiRes.Types))
+			obs.Instruments().RecordPIIEvents(r.Context(), piiRes.Action, piiRes.Types)
+		}
 		setPIIHeaders(w.Header(), piiRes)
 		if piiRes.Action == pii.ActionBlocked {
+			piiSpan.SetStatus(codes.Error, "pii_detected")
+			piiSpan.End()
 			writeError(w, http.StatusUnprocessableEntity, "invalid_request_error", "pii_detected", "request blocked by pii guardrail: detected "+strings.Join(piiRes.Types, ", "))
 			logPIIRejection(reqID, keyRec, req.Model, piiRes)
-			emitTelemetry(emitter, reqID, keyRec, "", req.Model, req.Stream, http.StatusUnprocessableEntity, telemetry.OutcomePIIBlocked, "invalid_request_error", "pii_detected", provider.Usage{}, "", 0, time.Since(start), nil, 0, 0, piiRes)
+			emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, "", req.Model, req.Stream, http.StatusUnprocessableEntity, telemetry.OutcomePIIBlocked, "invalid_request_error", "pii_detected", provider.Usage{}, "", 0, time.Since(start), nil, 0, 0, piiRes)
 			return
 		}
+		piiSpan.SetStatus(codes.Ok, "")
+		piiSpan.End()
 		if piiRes.Action == pii.ActionRedacted {
 			req.Messages = piiRes.Messages
 		}
@@ -127,20 +153,48 @@ func handleChatCompletionsWithTelemetry(exec *fallback.Executor, limiter ratelim
 		}
 		if limiter != nil {
 			limits := ratelimit.EffectiveLimits(keyRec.RPMLimit, keyRec.TPMLimit, defaults)
+			rlCtx, rlSpan := obs.Tracer().Start(r.Context(), "tokengate.ratelimit")
+			rlSpan.SetAttributes(attribute.Int("ratelimit.estimated_tokens", estTokens))
 			var rlErr error
-			rlDec, rlErr = limiter.Allow(r.Context(), keyRec.ID, limits, estTokens)
+			rlDec, rlErr = limiter.Allow(rlCtx, keyRec.ID, limits, estTokens)
 			if rlErr != nil {
 				logRateLimitError(reqID, keyRec, "allow", rlErr)
 				rlDec = ratelimit.Decision{Allowed: true, FailOpen: true}
+				rlSpan.SetAttributes(
+					attribute.Bool("ratelimit.allowed", true),
+					attribute.Bool("ratelimit.fail_open", true),
+				)
+				rlSpan.SetStatus(codes.Ok, "fail_open")
+				rlSpan.End()
 			} else if !rlDec.Allowed {
+				rlSpan.SetAttributes(
+					attribute.Bool("ratelimit.allowed", false),
+					attribute.Bool("ratelimit.fail_open", false),
+					attribute.String("ratelimit.limited_by", rlDec.LimitedBy),
+					attribute.Int("ratelimit.remaining_rpm", rlDec.RemainingRPM),
+					attribute.Int("ratelimit.remaining_tpm", rlDec.RemainingTPM),
+				)
+				rlSpan.SetStatus(codes.Error, "rate_limit_exceeded")
+				rlSpan.End()
+				obs.Instruments().RecordRateLimitRejection(r.Context(), rlDec.LimitedBy, req.Model)
 				setRateLimitHeaders(w.Header(), rlDec, rlDec.RemainingTPM)
 				w.Header().Set("Retry-After", strconv.Itoa(max(1, rlDec.ResetSeconds)))
 				writeError(w, http.StatusTooManyRequests, "rate_limit_error", "rate_limit_exceeded", "rate limit exceeded for "+rlDec.LimitedBy+" quota")
 				logRateLimitRejection(reqID, keyRec, req.Model, rlDec, piiRes)
-				emitTelemetry(emitter, reqID, keyRec, "", req.Model, req.Stream, http.StatusTooManyRequests, telemetry.OutcomeRateLimited, "rate_limit_error", "rate_limit_exceeded", provider.Usage{}, "", 0, time.Since(start), nil, 0, 0, piiRes)
+				emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, "", req.Model, req.Stream, http.StatusTooManyRequests, telemetry.OutcomeRateLimited, "rate_limit_error", "rate_limit_exceeded", provider.Usage{}, "", 0, time.Since(start), nil, 0, 0, piiRes)
 				return
-			} else if !rlDec.FailOpen {
-				setRateLimitHeaders(w.Header(), rlDec, rlDec.RemainingTPM)
+			} else {
+				rlSpan.SetAttributes(
+					attribute.Bool("ratelimit.allowed", true),
+					attribute.Bool("ratelimit.fail_open", rlDec.FailOpen),
+					attribute.Int("ratelimit.remaining_rpm", rlDec.RemainingRPM),
+					attribute.Int("ratelimit.remaining_tpm", rlDec.RemainingTPM),
+				)
+				rlSpan.SetStatus(codes.Ok, "")
+				rlSpan.End()
+				if !rlDec.FailOpen {
+					setRateLimitHeaders(w.Header(), rlDec, rlDec.RemainingTPM)
+				}
 			}
 		}
 
@@ -151,35 +205,60 @@ func handleChatCompletionsWithTelemetry(exec *fallback.Executor, limiter ratelim
 		if enforcer != nil {
 			effectiveBudget := budget.EffectiveBudget(keyRec.MonthlyBudgetMicroUSD, budgetDefaults.MonthlyBudgetMicroUSD)
 			if effectiveBudget > 0 {
-				price := enforcer.PriceFor(r.Context(), req.Model)
+				budgetCtx, budgetSpan := obs.Tracer().Start(r.Context(), "tokengate.budget")
+				price := enforcer.PriceFor(budgetCtx, req.Model)
 				estCost := budget.CalculateCostMicroUSD(estTokens, 0, price)
 				var bErr error
-				budgetDec, bErr = enforcer.Reserve(r.Context(), keyRec.ID, effectiveBudget, estCost)
+				budgetDec, bErr = enforcer.Reserve(budgetCtx, keyRec.ID, effectiveBudget, estCost)
 				if bErr != nil {
+					budgetSpan.SetAttributes(
+						attribute.Bool("budget.enforced", true),
+						attribute.Bool("budget.allowed", false),
+						attribute.String("budget.error_code", "budget_unavailable"),
+					)
+					budgetSpan.SetStatus(codes.Error, "budget_unavailable")
+					budgetSpan.End()
+					obs.Instruments().RecordBudgetRejection(r.Context(), "budget_unavailable", req.Model)
 					if limiter != nil && !rlDec.FailOpen && rlDec.ReservedTokens > 0 {
 						reconcileTPM(r.Context(), w.Header(), limiter, reqID, keyRec, rlDec, -rlDec.ReservedTokens)
 					}
 					logBudgetError(reqID, keyRec, "reserve", bErr, piiRes)
 					writeError(w, http.StatusServiceUnavailable, "server_error", "budget_unavailable", "budget service is unavailable")
-					emitTelemetry(emitter, reqID, keyRec, "", req.Model, req.Stream, http.StatusServiceUnavailable, telemetry.OutcomeError, "server_error", "budget_unavailable", provider.Usage{}, "", 0, time.Since(start), nil, 0, 0, piiRes)
+					emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, "", req.Model, req.Stream, http.StatusServiceUnavailable, telemetry.OutcomeError, "server_error", "budget_unavailable", provider.Usage{}, "", 0, time.Since(start), nil, 0, 0, piiRes)
 					return
 				}
 				setBudgetHeaders(w.Header(), budgetDec, budgetDec.SpentMicroUSD)
 				if !budgetDec.Allowed {
+					budgetSpan.SetAttributes(
+						attribute.Bool("budget.enforced", true),
+						attribute.Bool("budget.allowed", false),
+						attribute.String("budget.error_code", "budget_exceeded"),
+					)
+					budgetSpan.SetStatus(codes.Error, "budget_exceeded")
+					budgetSpan.End()
+					obs.Instruments().RecordBudgetRejection(r.Context(), "budget_exceeded", req.Model)
 					if limiter != nil && !rlDec.FailOpen && rlDec.ReservedTokens > 0 {
 						reconcileTPM(r.Context(), w.Header(), limiter, reqID, keyRec, rlDec, -rlDec.ReservedTokens)
 					}
 					writeError(w, http.StatusPaymentRequired, "insufficient_quota", "budget_exceeded", "monthly budget exceeded")
 					logBudgetRejection(reqID, keyRec, req.Model, budgetDec, piiRes)
-					emitTelemetry(emitter, reqID, keyRec, "", req.Model, req.Stream, http.StatusPaymentRequired, telemetry.OutcomeBudgetExceeded, "insufficient_quota", "budget_exceeded", provider.Usage{}, "", 0, time.Since(start), nil, 0, 0, piiRes)
+					emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, "", req.Model, req.Stream, http.StatusPaymentRequired, telemetry.OutcomeBudgetExceeded, "insufficient_quota", "budget_exceeded", provider.Usage{}, "", 0, time.Since(start), nil, 0, 0, piiRes)
 					return
 				}
+				budgetSpan.SetAttributes(
+					attribute.Bool("budget.enforced", true),
+					attribute.Bool("budget.allowed", true),
+					attribute.Int64("budget.reserved_micro_usd", budgetDec.ReservedMicroUSD),
+					attribute.Bool("budget.soft_limit_alert", budgetDec.SoftLimitTriggered),
+				)
+				budgetSpan.SetStatus(codes.Ok, "")
+				budgetSpan.End()
 				budgetEnforced = true
 			}
 		}
 
 		if req.Stream {
-			handleStreamingChat(w, r, start, reqID, keyRec, req, exec, limiter, rlDec, enforcer, budgetDec, budgetEnforced, estTokens, piiRes, emitter)
+			handleStreamingChat(w, r, start, reqID, keyRec, req, exec, limiter, rlDec, enforcer, budgetDec, budgetEnforced, estTokens, piiRes, emitter, obs)
 			return
 		}
 
@@ -208,30 +287,30 @@ func handleChatCompletionsWithTelemetry(exec *fallback.Executor, limiter ratelim
 			if errors.Is(err, fallback.ErrAllProvidersUnavailable) {
 				writeError(w, http.StatusServiceUnavailable, "server_error", "all_providers_unavailable", "all upstream providers are unavailable")
 				logChatRequest(reqID, keyRec, providerName, req.Model, http.StatusServiceUnavailable, lat, provider.Usage{}, fallbackCount, skippedOpen, "server_error", "all_providers_unavailable", piiRes)
-				emitTelemetry(emitter, reqID, keyRec, providerName, req.Model, false, http.StatusServiceUnavailable, telemetry.OutcomeError, "server_error", "all_providers_unavailable", provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
+				emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, providerName, req.Model, false, http.StatusServiceUnavailable, telemetry.OutcomeError, "server_error", "all_providers_unavailable", provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
 				return
 			}
 			if errors.Is(err, context.Canceled) && errors.Is(r.Context().Err(), context.Canceled) {
 				logChatRequest(reqID, keyRec, providerName, req.Model, 0, lat, provider.Usage{}, fallbackCount, skippedOpen, "client_closed", "request_canceled", piiRes)
-				emitTelemetry(emitter, reqID, keyRec, providerName, req.Model, false, 0, telemetry.OutcomeCanceled, "client_closed", "request_canceled", provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
+				emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, providerName, req.Model, false, 0, telemetry.OutcomeCanceled, "client_closed", "request_canceled", provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
 				return
 			}
 			if errors.Is(err, context.DeadlineExceeded) {
 				writeError(w, http.StatusGatewayTimeout, "timeout_error", "upstream_timeout", "upstream provider timed out")
 				logChatRequest(reqID, keyRec, providerName, req.Model, http.StatusGatewayTimeout, lat, provider.Usage{}, fallbackCount, skippedOpen, "timeout_error", "upstream_timeout", piiRes)
-				emitTelemetry(emitter, reqID, keyRec, providerName, req.Model, false, http.StatusGatewayTimeout, telemetry.OutcomeError, "timeout_error", "upstream_timeout", provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
+				emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, providerName, req.Model, false, http.StatusGatewayTimeout, telemetry.OutcomeError, "timeout_error", "upstream_timeout", provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
 				return
 			}
 			var provErr *provider.Error
 			if errors.As(err, &provErr) {
 				writeError(w, provErr.StatusCode, provErr.Type, provErr.Code, provErr.Message)
 				logChatRequest(reqID, keyRec, providerName, req.Model, provErr.StatusCode, lat, provider.Usage{}, fallbackCount, skippedOpen, provErr.Type, provErr.Code, piiRes)
-				emitTelemetry(emitter, reqID, keyRec, providerName, req.Model, false, provErr.StatusCode, telemetry.OutcomeError, provErr.Type, provErr.Code, provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
+				emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, providerName, req.Model, false, provErr.StatusCode, telemetry.OutcomeError, provErr.Type, provErr.Code, provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
 				return
 			}
 			writeError(w, http.StatusBadGateway, "server_error", "upstream_error", "upstream provider error")
 			logChatRequest(reqID, keyRec, providerName, req.Model, http.StatusBadGateway, lat, provider.Usage{}, fallbackCount, skippedOpen, "server_error", "upstream_error", piiRes)
-			emitTelemetry(emitter, reqID, keyRec, providerName, req.Model, false, http.StatusBadGateway, telemetry.OutcomeError, "server_error", "upstream_error", provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
+			emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, providerName, req.Model, false, http.StatusBadGateway, telemetry.OutcomeError, "server_error", "upstream_error", provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
 			return
 		}
 
@@ -272,7 +351,7 @@ func handleChatCompletionsWithTelemetry(exec *fallback.Executor, limiter ratelim
 		if _, hasUsage := resolveActualTokens(res.Response.Usage); hasUsage {
 			syncUsageSource = "upstream"
 		}
-		emitTelemetry(emitter, reqID, keyRec, res.Provider, req.Model, false, http.StatusOK, telemetry.OutcomeSuccess, "", "", res.Response.Usage, syncUsageSource, costMicroUSD, lat, nil, res.FallbackCount, res.SkippedOpenCount, piiRes)
+		emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, res.Provider, req.Model, false, http.StatusOK, telemetry.OutcomeSuccess, "", "", res.Response.Usage, syncUsageSource, costMicroUSD, lat, nil, res.FallbackCount, res.SkippedOpenCount, piiRes)
 	}
 }
 
@@ -583,6 +662,7 @@ func handleStreamingChat(
 	estTokens int,
 	piiRes pii.Result,
 	emitter telemetry.Emitter,
+	obs *observability.Provider,
 ) {
 	res, err := exec.ExecuteStream(r.Context(), req)
 	if err != nil {
@@ -609,34 +689,42 @@ func handleStreamingChat(
 		if errors.Is(err, fallback.ErrAllProvidersUnavailable) {
 			writeError(w, http.StatusServiceUnavailable, "server_error", "all_providers_unavailable", "all upstream providers are unavailable")
 			logStreamChatRequest(reqID, keyRec, providerName, req.Model, http.StatusServiceUnavailable, lat, 0, provider.Usage{}, "", fallbackCount, skippedOpen, "server_error", "all_providers_unavailable", piiRes)
-			emitTelemetry(emitter, reqID, keyRec, providerName, req.Model, true, http.StatusServiceUnavailable, telemetry.OutcomeError, "server_error", "all_providers_unavailable", provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
+			emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, providerName, req.Model, true, http.StatusServiceUnavailable, telemetry.OutcomeError, "server_error", "all_providers_unavailable", provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
 			return
 		}
 		if errors.Is(err, context.Canceled) && errors.Is(r.Context().Err(), context.Canceled) {
 			logStreamChatRequest(reqID, keyRec, providerName, req.Model, 0, lat, 0, provider.Usage{}, "", fallbackCount, skippedOpen, "client_closed", "request_canceled", piiRes)
-			emitTelemetry(emitter, reqID, keyRec, providerName, req.Model, true, 0, telemetry.OutcomeCanceled, "client_closed", "request_canceled", provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
+			emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, providerName, req.Model, true, 0, telemetry.OutcomeCanceled, "client_closed", "request_canceled", provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
 			return
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			writeError(w, http.StatusGatewayTimeout, "timeout_error", "upstream_timeout", "upstream provider timed out")
 			logStreamChatRequest(reqID, keyRec, providerName, req.Model, http.StatusGatewayTimeout, lat, 0, provider.Usage{}, "", fallbackCount, skippedOpen, "timeout_error", "upstream_timeout", piiRes)
-			emitTelemetry(emitter, reqID, keyRec, providerName, req.Model, true, http.StatusGatewayTimeout, telemetry.OutcomeError, "timeout_error", "upstream_timeout", provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
+			emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, providerName, req.Model, true, http.StatusGatewayTimeout, telemetry.OutcomeError, "timeout_error", "upstream_timeout", provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
 			return
 		}
 		var provErr *provider.Error
 		if errors.As(err, &provErr) {
 			writeError(w, provErr.StatusCode, provErr.Type, provErr.Code, provErr.Message)
 			logStreamChatRequest(reqID, keyRec, providerName, req.Model, provErr.StatusCode, lat, 0, provider.Usage{}, "", fallbackCount, skippedOpen, provErr.Type, provErr.Code, piiRes)
-			emitTelemetry(emitter, reqID, keyRec, providerName, req.Model, true, provErr.StatusCode, telemetry.OutcomeError, provErr.Type, provErr.Code, provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
+			emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, providerName, req.Model, true, provErr.StatusCode, telemetry.OutcomeError, provErr.Type, provErr.Code, provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
 			return
 		}
 		writeError(w, http.StatusBadGateway, "server_error", "upstream_error", "upstream provider error")
 		logStreamChatRequest(reqID, keyRec, providerName, req.Model, http.StatusBadGateway, lat, 0, provider.Usage{}, "", fallbackCount, skippedOpen, "server_error", "upstream_error", piiRes)
-		emitTelemetry(emitter, reqID, keyRec, providerName, req.Model, true, http.StatusBadGateway, telemetry.OutcomeError, "server_error", "upstream_error", provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
+		emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, providerName, req.Model, true, http.StatusBadGateway, telemetry.OutcomeError, "server_error", "upstream_error", provider.Usage{}, "", 0, lat, nil, fallbackCount, skippedOpen, piiRes)
 		return
 	}
 
 	ttft := time.Since(start)
+	streamStart := time.Now()
+	streamCtx, streamSpan := obs.Tracer().Start(r.Context(), "tokengate.stream")
+	streamSpan.SetAttributes(
+		attribute.String("provider.name", res.Provider),
+		attribute.String("llm.model", req.Model),
+		attribute.Int64("stream.ttft_ms", max(int64(0), ttft.Milliseconds())),
+	)
+	chunkCount := 0
 	defer res.Finish(fallback.StreamOutcomeCanceled)
 
 	rc := http.NewResponseController(w)
@@ -663,6 +751,7 @@ func handleStreamingChat(
 	)
 
 	writeChunk := func(chunk provider.StreamChunk) error {
+		chunkCount++
 		if m := strings.TrimSpace(chunk.Model); m != "" {
 			resolvedModel = m
 		}
@@ -710,7 +799,7 @@ func handleStreamingChat(
 		logErrCode = "request_canceled"
 	} else {
 		for {
-			chunk, nextErr := res.Stream.Next(r.Context())
+			chunk, nextErr := res.Stream.Next(streamCtx)
 			if nextErr == nil {
 				if wErr := writeChunk(chunk); wErr != nil {
 					outcome = fallback.StreamOutcomeCanceled
@@ -791,6 +880,28 @@ func handleStreamingChat(
 	}
 
 	lat := time.Since(start)
+	streamDur := time.Since(streamStart)
+	streamOutcomeLabel := "success"
+	switch outcome {
+	case fallback.StreamOutcomeCanceled:
+		streamOutcomeLabel = "canceled"
+		streamSpan.SetStatus(codes.Error, "canceled")
+	case fallback.StreamOutcomeFailure:
+		streamOutcomeLabel = "failure"
+		streamSpan.SetStatus(codes.Error, logErrCode)
+	default:
+		streamSpan.SetStatus(codes.Ok, "")
+	}
+	streamSpan.SetAttributes(
+		attribute.Int("stream.chunk_count", chunkCount),
+		attribute.Int64("stream.duration_ms", max(int64(0), streamDur.Milliseconds())),
+		attribute.Int("llm.usage.prompt_tokens", finalUsage.PromptTokens),
+		attribute.Int("llm.usage.completion_tokens", finalUsage.CompletionTokens),
+		attribute.Int("llm.usage.total_tokens", finalUsage.TotalTokens),
+		attribute.String("llm.usage.source", usageSource),
+		attribute.String("stream.outcome", streamOutcomeLabel),
+	)
+	streamSpan.End()
 	logStreamChatRequest(reqID, keyRec, res.Provider, req.Model, logStatus, lat, ttft, finalUsage, usageSource, res.FallbackCount, res.SkippedOpenCount, logErrType, logErrCode, piiRes)
 
 	telOutcome := telemetry.OutcomeSuccess
@@ -801,7 +912,7 @@ func handleStreamingChat(
 		telOutcome = telemetry.OutcomeError
 	}
 	ttftMS := max(int64(0), ttft.Milliseconds())
-	emitTelemetry(emitter, reqID, keyRec, res.Provider, req.Model, true, logStatus, telOutcome, logErrType, logErrCode, finalUsage, usageSource, streamCostMicroUSD, lat, &ttftMS, res.FallbackCount, res.SkippedOpenCount, piiRes)
+	emitTelemetryWithObs(r.Context(), obs, emitter, reqID, keyRec, res.Provider, req.Model, true, logStatus, telOutcome, logErrType, logErrCode, finalUsage, usageSource, streamCostMicroUSD, lat, &ttftMS, res.FallbackCount, res.SkippedOpenCount, piiRes)
 }
 
 func writeSSEError(w http.ResponseWriter, rc *http.ResponseController, errType, code, message string) {
@@ -897,7 +1008,9 @@ func logStreamChatRequest(
 	slog.Default().Info("chat completion stream handled", attrs...)
 }
 
-func emitTelemetry(
+func emitTelemetryWithObs(
+	ctx context.Context,
+	obs *observability.Provider,
 	emitter telemetry.Emitter,
 	reqID string,
 	keyRec apikey.Record,
@@ -914,12 +1027,22 @@ func emitTelemetry(
 	fallbackCount, skippedOpenCount int,
 	piiRes pii.Result,
 ) {
-	if emitter == nil {
-		return
-	}
 	totalTokens := usage.TotalTokens
 	if totalTokens == 0 && (usage.PromptTokens > 0 || usage.CompletionTokens > 0) {
 		totalTokens = usage.PromptTokens + usage.CompletionTokens
+	}
+	if obs != nil {
+		obs.Instruments().RecordRequest(ctx, providerName, model, max(0, status), stream, outcome, latency)
+		obs.Instruments().RecordTokens(ctx, providerName, model, max(0, usage.PromptTokens), max(0, usage.CompletionTokens), max(0, totalTokens))
+	}
+	if emitter == nil {
+		return
+	}
+	var traceParent string
+	if obs != nil {
+		carrier := propagation.MapCarrier{}
+		obs.Propagator().Inject(ctx, carrier)
+		traceParent = carrier["traceparent"]
 	}
 	var piiTypes []string
 	if len(piiRes.Types) > 0 {
@@ -952,5 +1075,6 @@ func emitTelemetry(
 		PIIAction:        piiRes.Action,
 		PIIEntitiesCount: max(0, piiRes.Count),
 		PIITypes:         piiTypes,
+		TraceParent:      traceParent,
 	})
 }
