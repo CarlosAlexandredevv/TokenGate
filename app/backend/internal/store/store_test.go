@@ -194,3 +194,32 @@ func TestTEL10TelemetryEventsMigration(t *testing.T) {
 		}
 	})
 }
+
+func TestOBS01ObservabilityIndexesMigration(t *testing.T) {
+	t.Run("OBS-01 embeds 006_add_observability_indexes.sql for telemetry_events read paths", func(t *testing.T) {
+		files, err := loadMigrations()
+		if err != nil {
+			t.Fatalf("loadMigrations: %v", err)
+		}
+		var found *migrationFile
+		for i := range files {
+			if files[i].version == "006_add_observability_indexes.sql" {
+				found = &files[i]
+				break
+			}
+		}
+		if found == nil {
+			t.Fatal("missing embedded 006_add_observability_indexes.sql migration")
+		}
+		for _, want := range []string{
+			"telemetry_events_provider_created_at_idx",
+			"telemetry_events_status_code_created_at_idx",
+			"telemetry_events_request_id_idx",
+			"telemetry_events_pii_action_created_at_idx",
+		} {
+			if !strings.Contains(found.sql, want) {
+				t.Errorf("migration 006 missing index %q", want)
+			}
+		}
+	})
+}

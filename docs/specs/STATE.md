@@ -39,11 +39,11 @@
 
 ## Handoff
 
-- **Feature**: `docs/specs/012-k6-benchmark-and-concurrency-tests/`
-- **Phase / Slice**: Complete (`S1`–`S3`, Phase 2 100% complete, all local checks green with `-race` and real `k6` benchmarks recorded)
-- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007`, `008`, `009`, `010`, `011`, `012`
+- **Feature**: `docs/specs/013-admin-observability-and-sandbox-api/`
+- **Phase / Slice**: Complete (`S1`–`S4`, all local gates green with `-race`, committed locally awaiting PR approval)
+- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007`, `008`, `009`, `010`, `011`, `012`, `013`
 - **In-progress**: none
-- **Next step**: Phase 3 — Product & Showcase (Next.js observability & management dashboard, interactive Sandbox mode).
+- **Next step**: Phase 3 — Next.js observability & management dashboard (Spec 014) and interactive Sandbox UI (Spec 015).
 - **Blockers**: none
 - **Uncommitted files**: none
-- **Branch**: `feat/k6-benchmark-and-concurrency-tests`
+- **Branch**: `feat/admin-observability-and-sandbox-api`

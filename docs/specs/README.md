@@ -27,3 +27,4 @@ Every feature in **TokenGate** starts with a short, verifiable specification bef
 | [010](./010-async-telemetry-pipeline/spec.md) | Async Telemetry Pipeline (Redis Streams + Go Worker + PostgreSQL) | Implemented |
 | [011](./011-opentelemetry-instrumentation/spec.md) | OpenTelemetry Instrumentation (Traces & Metrics) | Implemented |
 | [012](./012-k6-benchmark-and-concurrency-tests/spec.md) | k6 Load Benchmark Suite & Concurrency/PII Integration Tests | Implemented |
+| [013](./013-admin-observability-and-sandbox-api/spec.md) | Admin Observability & Sandbox API | Implemented |

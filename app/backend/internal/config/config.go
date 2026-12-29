@@ -82,6 +82,11 @@ type Config struct {
 	TelemetryBufferSize             int
 	TelemetryPublishTimeout         time.Duration
 	OTel                            observability.Config
+	CORSAllowedOrigins              []string
+	SandboxEnabled                  bool
+	SandboxRateLimitIPRPM           int
+	SandboxRateLimitGlobalRPM       int
+	SandboxMaxInjectedLatency       time.Duration
 	MockTargets                     map[string]MockTargetConfig
 	Targets                         map[string]TargetConfig
 }
@@ -231,6 +236,31 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
+	corsOrigins, err := parseCORSAllowedOrigins(lookup)
+	if err != nil {
+		return Config{}, err
+	}
+
+	sandboxEnabled, err := parseBool(lookup, "SANDBOX_ENABLED", defaultSandboxEnabled)
+	if err != nil {
+		return Config{}, err
+	}
+
+	sandboxIPRPM, err := parseBoundedPositiveInt(lookup, "SANDBOX_RATE_LIMIT_IP_RPM", defaultSandboxRateLimitIPRPM, maxSandboxRateLimitRPM)
+	if err != nil {
+		return Config{}, err
+	}
+
+	sandboxGlobalRPM, err := parseBoundedPositiveInt(lookup, "SANDBOX_RATE_LIMIT_GLOBAL_RPM", defaultSandboxRateLimitGlobalRPM, maxSandboxRateLimitRPM)
+	if err != nil {
+		return Config{}, err
+	}
+
+	sandboxMaxLatency, err := parseSandboxMaxInjectedLatency(lookup)
+	if err != nil {
+		return Config{}, err
+	}
+
 	targets, mockTargets, err := parseTargets(lookup, fallbackChain, mockLatency, mockErrorStatus, trimmedMockResponseText)
 	if err != nil {
 		return Config{}, err
@@ -264,6 +294,11 @@ func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 		TelemetryBufferSize:             telemetryBufferSize,
 		TelemetryPublishTimeout:         telemetryPublishTimeout,
 		OTel:                            otelCfg,
+		CORSAllowedOrigins:              corsOrigins,
+		SandboxEnabled:                  sandboxEnabled,
+		SandboxRateLimitIPRPM:           sandboxIPRPM,
+		SandboxRateLimitGlobalRPM:       sandboxGlobalRPM,
+		SandboxMaxInjectedLatency:       sandboxMaxLatency,
 		MockTargets:                     mockTargets,
 		Targets:                         targets,
 	}, nil
