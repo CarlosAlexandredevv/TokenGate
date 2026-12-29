@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/CarlosAlexandredevv/TokenGate/internal/analytics"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/apikey"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/breaker"
 	"github.com/CarlosAlexandredevv/TokenGate/internal/budget"
@@ -140,11 +141,15 @@ func run() error {
 		telemetryEmitter = telemetryProducer
 	}
 
+	analyticsReader := analytics.NewPostgresReader(pool)
+	routeCatalog := buildRouteCatalog(cfg)
+	sandboxLimiter := handler.NewSandboxLimiter(rdb, cfg.SandboxRateLimitIPRPM, cfg.SandboxRateLimitGlobalRPM, nil)
+
 	writeTimeout := max(15*time.Second, cfg.AttemptTimeout*time.Duration(len(cfg.FallbackChain))+5*time.Second)
 
 	srv := &http.Server{
 		Addr: fmt.Sprintf(":%d", cfg.Port),
-		Handler: handler.NewMux(
+		Handler: handler.NewHandler(
 			exec,
 			keyStore,
 			cfg.AdminAPIKey,
@@ -158,6 +163,16 @@ func run() error {
 			handler.WithDefaultPIIPolicy(cfg.DefaultPIIPolicy),
 			handler.WithTelemetry(telemetryEmitter),
 			handler.WithObservability(obs),
+			handler.WithAnalyticsReader(analyticsReader),
+			handler.WithRouteInspection(routeCatalog, br),
+			handler.WithSandbox(handler.SandboxConfig{
+				Enabled:            cfg.SandboxEnabled,
+				IPRPM:              cfg.SandboxRateLimitIPRPM,
+				GlobalRPM:          cfg.SandboxRateLimitGlobalRPM,
+				MaxInjectedLatency: cfg.SandboxMaxInjectedLatency,
+				Limiter:            sandboxLimiter,
+			}),
+			handler.WithCORSAllowedOrigins(cfg.CORSAllowedOrigins),
 		),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
@@ -230,4 +245,33 @@ func buildProviders(cfg config.Config) ([]provider.Provider, error) {
 		}
 	}
 	return providers, nil
+}
+
+func buildRouteCatalog(cfg config.Config) *handler.RouteCatalog {
+	targets := make([]handler.RouteTarget, 0, len(cfg.FallbackChain))
+	for i, name := range cfg.FallbackChain {
+		t := cfg.Targets[name]
+		tType := t.Type
+		if tType == "" {
+			tType = "mock"
+		}
+		targets = append(targets, handler.RouteTarget{
+			Name:      name,
+			Type:      tType,
+			Model:     t.Model,
+			BaseURL:   handler.SanitizeBaseURL(t.BaseURL),
+			Priority:  i + 1,
+			HasAPIKey: t.APIKey != "",
+		})
+	}
+	return &handler.RouteCatalog{
+		AttemptTimeoutMs: cfg.AttemptTimeout.Milliseconds(),
+		CircuitBreakerConfig: handler.CircuitBreakerSummary{
+			FailureThreshold:  cfg.CBFailureThreshold,
+			CooldownMs:        cfg.CBCooldown.Milliseconds(),
+			HalfOpenMaxProbes: cfg.CBHalfOpenMaxProbes,
+			ProbeLeaseMs:      cfg.CBProbeLease.Milliseconds(),
+		},
+		Targets: targets,
+	}
 }
