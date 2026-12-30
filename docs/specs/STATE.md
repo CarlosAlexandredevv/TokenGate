@@ -36,6 +36,7 @@
 | HTTP handlers (`handler`) | unit / httptest | happy, fallback, error envelopes, headers, structured log assertions | `app/backend/internal/handler/*_test.go` | `go test -race -v ./internal/handler` |
 | Config (`config`) | unit | defaults, bounds, invalid formats, duplicate/security redaction | `app/backend/internal/config/*_test.go` | `go test -race -v ./internal/config` |
 | Whole repo gate | format + vet + race test + build | matches `.github/workflows/ci.yml` | `app/backend/` | `gofmt -l . ; go vet ./... ; go test -race -v ./... ; go build ./...` |
+| Frontend (`app/frontend/`) | unit + component + BFF | 1:1 to criteria; validation, sanitization, Web Crypto session, proxy allowlist, UI flows (`vitest` + Testing Library) | `app/frontend/src/test/*.test.tsx` | `npm --prefix app/frontend test -- --run` |
 
 ## Handoff
 
