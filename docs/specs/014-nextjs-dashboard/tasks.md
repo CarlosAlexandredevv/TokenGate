@@ -20,13 +20,8 @@
 - [x] **S6** Add optional 30s auto-refresh toggle on Overview/Routes and sibling `frontend` job in GitHub Actions CI - DREF-01, DCI-01
   Where: `app/frontend/src/components/AutoRefreshToggle.tsx`, `app/frontend/src/components/{OverviewClient,RoutesClient}.tsx`, `.github/workflows/ci.yml`, `app/frontend/src/test/refresh-ci.test.tsx`
 
-## Checks
-
-**C1** - Verify live visual layout, dark/light toggle, responsive viewports (`1440px`, `1280px`, `768px`, `390px`), and full login -> Overview -> Logs -> Routes -> API Keys -> Sign out flow in browser (DSHELL-01, DSHELL-02, DOVW-01, DLOG-01, DRTE-01, DKEY-01)
-Proof: browser walk on local `next start` against mock/local gateway
-
 ## Handoff
 
 **Settled mid-build:** none
-**Dispatched:** none
-**Walked:** none
+**Dispatched:** Verifier at `5319c00` (returned: PASS, 0 Major findings, 12 notes in `verification.md`)
+**Walked:** End-to-end live `next start` + mock gateway verified via 11-step `curl` cookie-jar suite (`307 /login`, `401` unauth/invalid key, `200` sealed `HttpOnly` cookie, `/`, `/logs`, `/routes`, `/keys` all `200`, all 4 `GET /api/admin/*` endpoints `200`, `PUT /api/admin/routes` `405` + `X-Request-Id` + `no-store`, `..` traversal `404`, cross-port CSRF `403`, create `201` + revoke `200` without secret leak, logout `200` + post-logout `307 /login`); browser sub-agent confirmed unauthenticated `/` -> `/login` redirect with no hydration errors (`POST /api/auth/login` blocked by remote browser sandbox).

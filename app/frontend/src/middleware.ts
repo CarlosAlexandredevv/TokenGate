@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import {
   SESSION_COOKIE_NAME,
+  shouldUseSecureCookie,
   unsealSession,
 } from "@/lib/session";
 
@@ -41,6 +42,7 @@ export async function middleware(request: NextRequest) {
         sameSite: "lax",
         path: "/",
         maxAge: 0,
+        secure: shouldUseSecureCookie(request),
       });
       return resp;
     }

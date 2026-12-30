@@ -177,6 +177,11 @@ describe("BFF Auth & Session (DAUTH-01..06)", () => {
       })
     ).toBe(false);
     expect(
+      shouldUseSecureCookie(new Request("http://[::1]:3000/api/auth/login"), {
+        NODE_ENV: "production",
+      })
+    ).toBe(false);
+    expect(
       shouldUseSecureCookie(new Request("https://dashboard.example.com/api/auth/login"), {
         NODE_ENV: "production",
       })

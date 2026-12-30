@@ -226,7 +226,9 @@ export function shouldUseSecureCookie(
       req.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
       req.headers.get("host")?.trim() ||
       parsed.hostname;
-    const hostname = hostHeader.split(":")[0].toLowerCase();
+    const hostname = hostHeader.startsWith("[")
+      ? hostHeader.slice(1, hostHeader.indexOf("]") > 1 ? hostHeader.indexOf("]") : undefined).toLowerCase()
+      : hostHeader.split(":")[0].toLowerCase();
     const isLocal = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
     return env.NODE_ENV === "production" && !isLocal;
   } catch {

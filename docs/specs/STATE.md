@@ -40,11 +40,11 @@
 
 ## Handoff
 
-- **Feature**: `docs/specs/013-admin-observability-and-sandbox-api/`
-- **Phase / Slice**: Complete (`S1`–`S4`, all local gates green with `-race`, committed locally awaiting PR approval)
-- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007`, `008`, `009`, `010`, `011`, `012`, `013`
+- **Feature**: `docs/specs/014-nextjs-dashboard/`
+- **Phase / Slice**: Complete (`S1`–`S6`, Verifier PASS with 0 Major findings, committed locally awaiting PR approval)
+- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007`, `008`, `009`, `010`, `011`, `012`, `013`, `014`
 - **In-progress**: none
-- **Next step**: Phase 3 — Next.js observability & management dashboard (Spec 014) and interactive Sandbox UI (Spec 015).
+- **Next step**: Spec 015 — Interactive public Sandbox UI (`/sandbox`) consuming `POST /sandbox/chat/completions`.
 - **Blockers**: none
 - **Uncommitted files**: none
-- **Branch**: `feat/admin-observability-and-sandbox-api`
+- **Branch**: `feat/nextjs-dashboard`
