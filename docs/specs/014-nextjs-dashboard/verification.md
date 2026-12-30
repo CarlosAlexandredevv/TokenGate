@@ -1,0 +1,26 @@
+# Next.js Observability & Management Dashboard verification
+
+verified_sha: 5319c00ea6143133366a9a814bbcc6d29e2a3dd8
+fix_pass_sha: 8d3439fc4d17eac891d9d315fccbcb9ca71106da
+**Verdict**: PASS
+**Proofs**: `proofs.md` at 5319c00
+**Verifier**: independent sub-agent (author != verifier)
+
+## Findings
+
+None - probed live `next start` + mock gateway (auth redirects, CSRF, cookie sealing/clear, all HTTP verbs/traversal paths, body caps, privacy allowlists, upstream 401/500/malformed JSON/204, `.next/static` bundle scan) and Vitest unit probes (formatters, BigInt micro-USD, RFC3339/bounds, AES-256-GCM tamper/expiry, `AuthBoundary`, `AutoRefreshToggle`, `sanitizeRoutesResponse`), plus `git diff main..5319c00 -- .github/workflows/ci.yml`.
+
+## Notes
+
+- **C1 unverified in `proofs.md`**: `proofs.md` reports `30 pass, 1 fail` with `C1` (live browser walk across `1440px`, `1280px`, `768px`, `390px`) marked `no picture`; visual layout and responsive drawer behavior remain unverified in a browser.
+- **Next.js URL normalization of `..` / `%2e%2e` (`DAUTH-06`)**: Against live `next start`, raw `GET /api/admin/keys/%2e%2e/routes`, `%2E%2E`, `../routes`, `metrics/%2e%2e/routes`, and `logs/%2e%2e/routes` are collapsed by Next.js before reaching `route.ts` and hit `GET /admin/routes` (`200`). This does not escape the allowlist (`keys/../healthz` collapses to `/api/admin/healthz` -> `404`, and `keys/./routes`, `keys/%2e%2e/revoke`, `keys/..%2froutes`, `keys/foo%2fbar/revoke`, `keys/foo%5cbar/revoke` all return `404`). Bare `GET /api/admin` returns Next.js default `404` HTML rather than `401` JSON because `[...path]` requires at least one segment.
+- **Defense-in-depth on `routes` `base_url` (`DRTE-02` / `N3`)**: `sanitizeRoutesResponse` in `app/frontend/src/lib/sanitize.ts:306-307` passes `t.base_url` verbatim. The Go backend (`SanitizeBaseURL` in `app/backend/internal/handler/admin_observability.go:41-54`) already strips userinfo/query/fragment as assumed in `## External behavior`, and all extra secret fields (`api_key`, `secret`, etc.) are stripped; re-sanitizing `base_url` in the BFF/UI would guard against a misbehaving upstream.
+- **`middleware.ts` cookie clearing omits `Secure` flag (`DAUTH-05` / `N5`)**: In `app/frontend/src/middleware.ts:39-44`, clearing an invalid/expired cookie under `X-Forwarded-Proto: https` emits `Set-Cookie: tg_admin_session=; Path=/; Max-Age=0; HttpOnly; SameSite=lax` without `Secure` (unlike `buildClearSessionCookieHeader(secure)` used in `proxy.ts`). Login behind HTTPS proxy does set `Secure`.
+- **`AuthBoundary` remounts child tree before redirect (`DAUTH-05` / `N5`)**: In `app/frontend/src/components/AuthBoundary.tsx:42,58,72`, incrementing `sessionEpoch` changes `<div key={sessionEpoch}>` and immediately remounts the active dashboard page (`mountCount: 1 -> 2` in probe) before `window.location.assign("/login")` finishes, triggering an extra mount `useEffect` fetch; `signOut()` also does not set `redirectingRef.current = true`. No cached data is displayed on the fresh mount.
+- **`handleLoginRequest` edge cases (`DAUTH-01` / `DAUTH-03`)**: (a) Submitting an `apiKey` containing `\r\n` causes `Headers.set` to throw inside the fetch `try/catch` and returns `503 gateway_unavailable` (`mockCalls=0`) instead of `400`/`401` (browser password inputs strip CR/LF). (b) When `SESSION_SECRET` is unset in `NODE_ENV=production`, `sealSession` throws uncaught (fails closed, but returns Next.js default `500` instead of a BFF JSON envelope with `Cache-Control: no-store`).
+- **`shouldUseSecureCookie` IPv6 loopback**: `hostHeader.split(":")[0]` in `app/frontend/src/lib/session.ts:229` parses `[::1]:3000` as `"["`, setting `Secure` on HTTP IPv6 loopback in `NODE_ENV=production`.
+- **Formatter precision (`DOVW-04`)**: `formatCostUSD(0.5)` returns `"$0.5"` and `formatCostUSD(0.1)` returns `"$0.1"` (1 decimal after stripping trailing zeros rather than 2–4 decimals), and `formatDurationMs(10000)` switches from `ms` to `"10.0s"`. `formatCostUSD(-0.001)` returns `"$-0.001"`.
+- **RFC3339 calendar rollover (`DKEY-02` / `DLOG-02`)**: Both `validateCreateKeyInput` and `buildLogsQuery` accept `2027-02-30T00:00:00Z` because V8 `Date.parse` rolls it over to March 2. The Go backend rejects it with `400` and form inputs are preserved.
+- **`proxyAdminRequest` non-200/201 handling**: Upstream `204` throws `TypeError` inside `new Response("{}", { status: 204 })` (resulting in `500`), and non-200/201 JSON error bodies are passed through without allowlist sanitization. No current Go admin endpoint returns `204` or secret fields in error envelopes.
+- **Minor UI race/bound edges**: `RoutesClient.tsx` and `KeysClient.tsx` lack a `requestSeqRef` guard before `finally { setLoading(false) }` (an aborted request can clear `loading` early while a newer request is in flight). `LogsClient.tsx` at `offset === 100000` with `has_more === true` leaves `Next` enabled, and clicking it fails `buildLogsQuery` silently because `fieldErrors.offset` is not rendered.
+- **CI workflow (`DCI-01`)**: `git diff main..5319c00 -- .github/workflows/ci.yml` leaves the existing `go` job untouched and adds a sibling `frontend` job running `npm ci`, `npm run lint`, `npm run typecheck`, `npm test -- --run`, and `npm run build` in `app/frontend` on Node 22.
