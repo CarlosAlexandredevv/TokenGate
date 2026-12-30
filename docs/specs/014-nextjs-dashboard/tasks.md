@@ -17,7 +17,7 @@
   Where: `app/frontend/src/app/(dashboard)/routes/page.tsx`, `app/frontend/src/components/RoutesClient.tsx`, `app/frontend/src/test/routes.test.tsx`
 - [x] **S5** Build Virtual API Keys management page (list, tenant filter, create with one-time modal, confirmed revoke) - DKEY-01..05
   Where: `app/frontend/src/lib/keys.ts`, `app/frontend/src/app/(dashboard)/keys/page.tsx`, `app/frontend/src/components/{KeysClient,CreateKeyModal,OneTimeKeyModal,RevokeKeyDialog}.tsx`, `app/frontend/src/test/keys.test.tsx`
-- [ ] **S6** Add optional 30s auto-refresh toggle on Overview/Routes and sibling `frontend` job in GitHub Actions CI - DREF-01, DCI-01
+- [x] **S6** Add optional 30s auto-refresh toggle on Overview/Routes and sibling `frontend` job in GitHub Actions CI - DREF-01, DCI-01
   Where: `app/frontend/src/components/AutoRefreshToggle.tsx`, `app/frontend/src/components/{OverviewClient,RoutesClient}.tsx`, `.github/workflows/ci.yml`, `app/frontend/src/test/refresh-ci.test.tsx`
 
 ## Checks

@@ -12,6 +12,7 @@ import {
   formatRatePct,
 } from "@/lib/format";
 import type { OverviewResult } from "@/lib/types";
+import { AutoRefreshToggle } from "./AutoRefreshToggle";
 import { BreakdownBarList, TimeseriesChart } from "./Charts";
 import { EmptyState, ErrorBanner, LoadingSkeleton } from "./StateBlocks";
 import styles from "./OverviewClient.module.css";
@@ -33,6 +34,7 @@ export function OverviewClient({
   externalRefreshToken?: number;
 }) {
   const [windowPreset, setWindowPreset] = useState<WindowPreset>("24h");
+  const [autoRefresh, setAutoRefresh] = useState(false);
   const [data, setData] = useState<OverviewResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ message: string; requestId?: string } | null>(null);
@@ -105,6 +107,11 @@ export function OverviewClient({
               </button>
             ))}
           </div>
+          <AutoRefreshToggle
+            enabled={autoRefresh}
+            onToggle={setAutoRefresh}
+            onTick={() => void loadOverview(windowPreset)}
+          />
           {extraControls}
           <button
             type="button"

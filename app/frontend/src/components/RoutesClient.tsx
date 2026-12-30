@@ -6,6 +6,7 @@ import { ApiError, apiFetch } from "@/lib/api-client";
 import { formatDurationMs, formatInteger, formatTimestamp } from "@/lib/format";
 import { sanitizeRoutesResponse } from "@/lib/sanitize";
 import type { AdminRoutesResponse } from "@/lib/types";
+import { AutoRefreshToggle } from "./AutoRefreshToggle";
 import { EmptyState, ErrorBanner, LoadingSkeleton } from "./StateBlocks";
 import { StatusBadge, breakerStateTone } from "./StatusBadge";
 import styles from "./RoutesClient.module.css";
@@ -24,6 +25,7 @@ export function RoutesClient({
   extraControls?: React.ReactNode;
   externalRefreshToken?: number;
 }) {
+  const [autoRefresh, setAutoRefresh] = useState(false);
   const [data, setData] = useState<AdminRoutesResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ message: string; requestId?: string } | null>(null);
@@ -76,6 +78,11 @@ export function RoutesClient({
           </p>
         </div>
         <div className="toolbar">
+          <AutoRefreshToggle
+            enabled={autoRefresh}
+            onToggle={setAutoRefresh}
+            onTick={() => void loadRoutes()}
+          />
           {extraControls}
           <button
             type="button"
