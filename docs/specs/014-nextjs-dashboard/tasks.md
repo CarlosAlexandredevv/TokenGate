@@ -13,7 +13,7 @@
   Where: `app/frontend/src/lib/format.ts`, `app/frontend/src/components/Charts.tsx`, `app/frontend/src/app/(dashboard)/page.tsx`, `app/frontend/src/components/OverviewClient.tsx`, `app/frontend/src/test/overview.test.tsx`
 - [x] **S3** Build privacy-safe request telemetry Logs page, filter query builder, pagination, and detail drawer - DLOG-01..04
   Where: `app/frontend/src/lib/logs.ts`, `app/frontend/src/app/(dashboard)/logs/page.tsx`, `app/frontend/src/components/{LogsClient,LogDetailDrawer}.tsx`, `app/frontend/src/test/logs.test.tsx`
-- [ ] **S4** Build Routes & live circuit breaker inspection page - DRTE-01..03
+- [x] **S4** Build Routes & live circuit breaker inspection page - DRTE-01..03
   Where: `app/frontend/src/app/(dashboard)/routes/page.tsx`, `app/frontend/src/components/RoutesClient.tsx`, `app/frontend/src/test/routes.test.tsx`
 - [ ] **S5** Build Virtual API Keys management page (list, tenant filter, create with one-time modal, confirmed revoke) - DKEY-01..05
   Where: `app/frontend/src/lib/keys.ts`, `app/frontend/src/app/(dashboard)/keys/page.tsx`, `app/frontend/src/components/{KeysClient,CreateKeyModal,OneTimeKeyModal,RevokeKeyDialog}.tsx`, `app/frontend/src/test/keys.test.tsx`
