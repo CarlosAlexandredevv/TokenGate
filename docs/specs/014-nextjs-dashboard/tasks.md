@@ -11,7 +11,7 @@
   Where: `app/frontend/package.json`, `app/frontend/next.config.ts`, `app/frontend/tsconfig.json`, `app/frontend/vitest.config.ts`, `app/frontend/src/app/globals.css`, `app/frontend/src/lib/{env,session,types,sanitize,proxy,api-client}.ts`, `app/frontend/src/middleware.ts`, `app/frontend/src/app/api/auth/{login,logout}/route.ts`, `app/frontend/src/app/api/admin/[...path]/route.ts`, `app/frontend/src/app/layout.tsx`, `app/frontend/src/app/login/page.tsx`, `app/frontend/src/app/(dashboard)/layout.tsx`, `app/frontend/src/components/{ThemeProvider,ThemeScript,AppShell,AuthBoundary,StateBlocks,StatusBadge}.tsx`, `app/frontend/src/test/{auth,shell}.test.tsx`
 - [x] **S2** Build Overview metrics & spend dashboard with custom SVG charts and formatters - DOVW-01..04
   Where: `app/frontend/src/lib/format.ts`, `app/frontend/src/components/Charts.tsx`, `app/frontend/src/app/(dashboard)/page.tsx`, `app/frontend/src/components/OverviewClient.tsx`, `app/frontend/src/test/overview.test.tsx`
-- [ ] **S3** Build privacy-safe request telemetry Logs page, filter query builder, pagination, and detail drawer - DLOG-01..04
+- [x] **S3** Build privacy-safe request telemetry Logs page, filter query builder, pagination, and detail drawer - DLOG-01..04
   Where: `app/frontend/src/lib/logs.ts`, `app/frontend/src/app/(dashboard)/logs/page.tsx`, `app/frontend/src/components/{LogsClient,LogDetailDrawer}.tsx`, `app/frontend/src/test/logs.test.tsx`
 - [ ] **S4** Build Routes & live circuit breaker inspection page - DRTE-01..03
   Where: `app/frontend/src/app/(dashboard)/routes/page.tsx`, `app/frontend/src/components/RoutesClient.tsx`, `app/frontend/src/test/routes.test.tsx`
