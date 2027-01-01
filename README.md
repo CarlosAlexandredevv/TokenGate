@@ -1,6 +1,6 @@
 # TokenGate
 
-> **Status:** Active development (Phase 2 complete — ready for Phase 3: Product & Showcase).
+> **Status:** Active development (Phase 1 & 2 complete; Phase 3 dashboard & sandbox implemented — remaining: public demo deployment & final walkthrough).
 
 **TokenGate** is a multi-tenant AI Gateway written in Go that sits between client applications and LLM providers (OpenAI, Anthropic, Google Gemini). It provides a single OpenAI-compatible API (`POST /v1/chat/completions`) with built-in resilience, cost governance, PII protection, and asynchronous observability.
 
@@ -75,20 +75,24 @@ TokenGate/
 |   |-- backend/
 |   |   |-- go.mod
 |   |   |-- cmd/
+|   |   |   |-- benchserver/# Benchmark harness server (k6)
 |   |   |   |-- gateway/    # HTTP proxy entrypoint
-|   |   |   `-- worker/     # Telemetry worker (planned)
+|   |   |   `-- worker/     # Async Redis Streams telemetry worker
 |   |   `-- internal/
+|   |       |-- analytics/  # Observability metrics & privacy-safe log queries
 |   |       |-- apikey/     # Virtual API key generation, hashing, and PG store
 |   |       |-- breaker/    # Redis-backed distributed circuit breaker
 |   |       |-- budget/     # Atomic monthly micro-USD budget, pricing cache, PG usage
 |   |       |-- config/     # Environment & runtime configuration
 |   |       |-- fallback/   # Ordered provider fallback executor
-|   |       |-- handler/    # HTTP handlers & auth/governance middleware
+|   |       |-- handler/    # HTTP handlers, CORS, sandbox & governance middleware
+|   |       |-- observability/ # OpenTelemetry traces & metrics setup
 |   |       |-- pii/        # Pre-flight PII guardrail (CPF, CNPJ, card, email, phone)
 |   |       |-- provider/   # OpenAI-compatible & Mock Provider adapters
 |   |       |-- ratelimit/  # Redis Lua per-key RPM/TPM rate limiter
-|   |       `-- store/      # PostgreSQL pool & embedded SQL migrations
-|   `-- frontend/           # Next.js dashboard & sandbox (planned, Phase 3)
+|   |       |-- store/      # PostgreSQL pool & embedded SQL migrations
+|   |       `-- telemetry/  # Async Redis Streams producer & consumer
+|   `-- frontend/           # Next.js observability dashboard & interactive sandbox
 |-- docs/
 |   |-- specs/              # Feature specs (SDD)
 |   `-- adr/                # Architecture Decision Records
