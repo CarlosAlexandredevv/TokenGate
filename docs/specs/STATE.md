@@ -40,10 +40,10 @@
 ## Handoff
 
 - **Feature**: `docs/specs/014-observability-dashboard/` & `docs/specs/015-interactive-sandbox-ui/`
-- **Phase / Slice**: Implemented (Next.js App Router dashboard + interactive public Sandbox UI, unit tests & production build)
+- **Phase / Slice**: Merged into `main` (`388aa29`, PR #22)
 - **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007`, `008`, `009`, `010`, `011`, `012`, `013`, `014`, `015`
 - **In-progress**: none
-- **Next step**: Open PR for Specs 014–015, then Phase 3 public demo deployment & final architecture walkthrough.
+- **Next step**: Phase 3 — public demo deployment and final benchmark results / architecture walkthrough.
 - **Blockers**: none
-- **Uncommitted files**: Specs 014–015 and `app/frontend/`
-- **Branch**: `feat/dashboard-and-sandbox-ui`
+- **Uncommitted files**: none
+- **Branch**: `main`
