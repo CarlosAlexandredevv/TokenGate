@@ -117,8 +117,8 @@ TokenGate/
 - [x] Concurrency & PII unit/integration tests
 
 ### Phase 3 - Product & Showcase
-- [ ] Next.js observability & management dashboard
-- [ ] Interactive public Sandbox mode
+- [x] Next.js observability & management dashboard
+- [x] Interactive public Sandbox mode
 - [ ] Public demo deployment
 - [ ] Final benchmark results and architecture walkthrough
 
