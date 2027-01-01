@@ -39,11 +39,11 @@
 
 ## Handoff
 
-- **Feature**: `docs/specs/013-admin-observability-and-sandbox-api/`
-- **Phase / Slice**: Complete (`S1`–`S4`, all local gates green with `-race`, committed locally awaiting PR approval)
-- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007`, `008`, `009`, `010`, `011`, `012`, `013`
+- **Feature**: `docs/specs/014-observability-dashboard/` & `docs/specs/015-interactive-sandbox-ui/`
+- **Phase / Slice**: Implemented (Next.js App Router dashboard + interactive public Sandbox UI, unit tests & production build)
+- **Completed**: `001`, `002`, `003`, `004`, `005`, `006`, `007`, `008`, `009`, `010`, `011`, `012`, `013`, `014`, `015`
 - **In-progress**: none
-- **Next step**: Phase 3 — Next.js observability & management dashboard (Spec 014) and interactive Sandbox UI (Spec 015).
+- **Next step**: Open PR for Specs 014–015, then Phase 3 public demo deployment & final architecture walkthrough.
 - **Blockers**: none
-- **Uncommitted files**: none
-- **Branch**: `feat/admin-observability-and-sandbox-api`
+- **Uncommitted files**: Specs 014–015 and `app/frontend/`
+- **Branch**: `feat/dashboard-and-sandbox-ui`
